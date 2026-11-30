@@ -20,6 +20,8 @@ the open queue. This pass re-derives, from what the row stores plus today's rost
                                (department through cornell_hr_feed.canonical_dept)
     affil_dept_match           IdentityIndex._affil_match against the stored byline
                                affiliation (author_affiliation, " | "-joined)
+    affil_college_match        IdentityIndex._college_match, the same way (only when
+                               the department did not match; +0.10 in confidence)
     venue_fit / venue term     venue_fit.DeptVenueFit, the scored person's own rows left
                                out, for the venue's subfield from the stored issn/journal
     confidence                 IdentityIndex._confidence from the candidate's stored
@@ -214,6 +216,7 @@ def rederive_row(row, roster, lookup, table, run_ts, folded_only=False):
             out.append(n)
             continue
         affil, _where = IdentityIndex._affil_match(rec, toks)
+        college = not affil and IdentityIndex._college_match(rec, toks)
         fit = table.fit(rec["dept"], subfield, rec["cwid"]) if subfield else None
         cohort = int(c.get("cohort_size") or 1) - (0 if c.get("orcid_added") else added)
         gap = netid_gap(rec.get("netid_year"), pub_year)
@@ -221,9 +224,12 @@ def rederive_row(row, roster, lookup, table, run_ts, folded_only=False):
             c.get("given_match"), max(cohort, 1), affil, rec["historical"],
             temporal_penalty(c.get("years_after_wcm"))
             + netid_penalty(gap, c.get("given_match"), c.get("orcid_match")),
-            venue_fit.venue_term(fit))
+            venue_fit.venue_term(fit), college)
         n = dict(c, dept=rec["dept"], title=rec["title"], person_type=rec["person_type"],
                  affil_dept_match=affil, confidence=conf)
+        n.pop("affil_college_match", None)
+        if college:
+            n["affil_college_match"] = True     # as candidates() keys it
         n.pop("venue_fit", None)
         if fit is not None:
             n["venue_fit"] = fit

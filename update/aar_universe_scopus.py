@@ -371,6 +371,8 @@ def _compact(cands):
             out["orcid_added"] = True       # only the ORCID put them here: top_orcid_match 2
         if c.get("orcid_source"):
             out["orcid_source"] = c["orcid_source"]
+        if c.get("affil_college_match"):
+            out["affil_college_match"] = True   # identity_index._college_match
         title = candidate_title(c)
         if title:
             out["title"] = title

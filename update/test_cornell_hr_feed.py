@@ -137,9 +137,19 @@ def test_dept_groups():
     assert f.dept_names("") == f.dept_names(None) == ()
 
 
+def test_college_names():
+    assert f.college_names("EN") == f.college_names(" en ") == ("College of Engineering",)
+    # administrative codes, Cornell Tech (the department already) and blanks name nothing
+    for code in ("RSRCH", "TECH", "SCLCL", "", None):
+        assert f.college_names(code) == (), code
+    # never a bare word: one token would be an equality test with nothing around it
+    assert all(len(n.split()) >= 2 for ns in f.COLLEGE_NAMES.values() for n in ns)
+
+
 if __name__ == "__main__":
     test_canonical_dept()
     test_dept_groups()
+    test_college_names()
     test_parse_and_derive()
     test_refusals()
     test_latest_key_skips_summary()

@@ -233,6 +233,37 @@ def dept_names(dept):
     return tuple(dict.fromkeys((name, *BYLINE_NAMES.get(name, ()), venue_dept(name))))
 
 
+# --- colleges -------------------------------------------------------------------------
+# identity_cornell.primary_college holds Workday's college CODE ("EN", "CALS"); a byline
+# names the college in words ("College of Engineering, Cornell University"). This is the
+# legend for the academic colleges and schools only, each name as bylines write it. The
+# administrative codes (RSRCH, FCS, the SCL* and VP* offices) and TECH (already the
+# department, see "Cornell Tech" above) are left out on purpose: no byline names them, or
+# the department test already does. Every name is two or more words, so it is an n-gram
+# with something around it to keep it honest, never a bare token.
+COLLEGE_NAMES = {
+    "CALS": ("College of Agriculture and Life Sciences",),
+    "CAS": ("College of Arts and Sciences",),
+    "EN": ("College of Engineering",),
+    "CVM": ("College of Veterinary Medicine",),
+    "CHE": ("College of Human Ecology",),
+    "ILR": ("School of Industrial and Labor Relations", "ILR School"),
+    "AAP": ("College of Architecture, Art, and Planning",),
+    "BCIS": ("College of Computing and Information Science",),
+    "JCB": ("Johnson College of Business",),
+    "SHA": ("School of Hotel Administration",),
+    "AEM": ("Dyson School of Applied Economics and Management",),
+    "BPP": ("Brooks School of Public Policy",),
+    "LAW": ("Law School",),
+}
+
+
+def college_names(code):
+    """Every name a byline may use for the college `code` stands for; () for a code
+    with no academic college behind it, or none."""
+    return COLLEGE_NAMES.get((code or "").strip().upper(), ())
+
+
 # Collation pinned to identity_cornell's (utf8mb4_unicode_ci); a schema default
 # that differs (MySQL 8: utf8mb4_0900_ai_ci) breaks the view's join and UNION.
 APPOINTMENT_DDL = f"""CREATE TABLE IF NOT EXISTS {APPOINTMENT_TABLE} (

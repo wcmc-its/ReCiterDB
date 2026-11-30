@@ -37,7 +37,7 @@ from collections import Counter
 
 from sqlalchemy import create_engine, text
 
-from cornell_hr_feed import canonical_dept, dept_names
+from cornell_hr_feed import canonical_dept, college_names, dept_names
 
 # person-type flags in reporting precedence order (mirrors the pubs skill CASE,
 # extended with the columns that table actually carries). label + historical flag.
@@ -1197,12 +1197,14 @@ class IdentityIndex:
             orcid_cwid = cls._load_orcid_map(
                 c, campus, frozenset(str(k).strip().lower() for k in campus_types))
             netid_year = cls._load_netid_years(c, campus)
+            college = cls._load_cornell_colleges(c, campus)
             grad_faculty = cls._load_grad_faculty(c, campus)
         records = [cls._record(r, campus_types.get(r["cwid"], ()), r["cwid"] in linked)
                    for r in rows]
         for rec in records:
             if rec["campus"] == CAMPUS_ITHACA:
                 rec["netid_year"] = netid_year.get(str(rec["cwid"]).lower())
+                rec["college_names"] = college_names(college.get(str(rec["cwid"]).lower()))
         idx = cls(records,
                   campus=campus, alternate_names=alternate_names,
                   dept_venue_fit=dept_venue_fit, orcid_cwid=orcid_cwid)
@@ -1248,6 +1250,24 @@ class IdentityIndex:
         except Exception as e:                                       # noqa: BLE001
             logging.getLogger(__name__).warning(
                 "NetID dates unavailable (%r); matching without NetID age", e)
+            return {}
+
+    @staticmethod
+    def _load_cornell_colleges(conn, campus):
+        """{netid: Workday college code} from identity_cornell.primary_college for the
+        Ithaca roster, or {} on the WCM one or on ANY failure (`_load_netid_years`'s
+        rule): no college credit, the ranking of the day before. The spreadsheet table,
+        not the HR view: the Workday extract carries no college, so a person only the HR
+        feed knows has none and gets no credit."""
+        if campus != CAMPUS_ITHACA:
+            return {}
+        try:
+            return {str(n).lower(): code for n, code in conn.execute(text(
+                "SELECT netid, primary_college FROM identity_cornell "
+                "WHERE primary_college IS NOT NULL AND primary_college <> ''")).all()}
+        except Exception as e:                                       # noqa: BLE001
+            logging.getLogger(__name__).warning(
+                "Cornell colleges unavailable (%r); matching without college credit", e)
             return {}
 
     @staticmethod
@@ -1669,6 +1689,7 @@ class IdentityIndex:
         out = []
         for k, (rec, given_match, via) in enumerate(cohort):
             affil_match, where = self._affil_match(rec, affil_toks)
+            college = not affil_match and self._college_match(rec, affil_toks)
             gap = (pub_year - rec["end_year"]) if (pub_year and rec["end_year"]) else None
             new_netid = netid_gap(rec.get("netid_year"), pub_year)
             penalty = temporal_penalty(gap) + netid_penalty(
@@ -1692,8 +1713,13 @@ class IdentityIndex:
                 "confidence": self._confidence(given_match,
                                                name_cohort if k < name_cohort else cohort_size,
                                                affil_match, rec["historical"], penalty,
-                                               fit_table.term(fit) if fit_table else 0.0),
+                                               fit_table.term(fit) if fit_table else 0.0,
+                                               college),
             })
+            if college:
+                # Only where it fired, by the rule of the keys below: every other entry,
+                # and every WCM one, keeps its exact bytes.
+                out[-1]["affil_college_match"] = True
             if self.campus != CAMPUS_WCM:
                 # Only off-WCM candidates say which campus they are: a WCM entry stays
                 # byte-for-byte what it was (the stored candidate_cwids_json and every
@@ -1818,20 +1844,12 @@ class IdentityIndex:
 
         A Cornell record carries `dept_names` (cornell_hr_feed.dept_names), every name a
         byline may use for its department, and any one of them matches. A WCM record
-        carries none and tests `dept` alone, as before."""
+        carries none and tests `dept` alone, as before. The college is a separate,
+        smaller test: `_college_match`."""
         if not affil_toks:
             return False, None
-        for dept in rec.get("dept_names") or (rec["dept"],):
-            dept_n = _norm(dept)
-            dept_toks = _dept_key(name_tokens(dept), False)
-            fold = len(dept_toks) >= 2
-            if fold:
-                dept_toks = _dept_key(dept_toks, True)
-            n = len(dept_toks)
-            if dept_n and len(dept_n) >= 4 and n:
-                toks = _dept_key(affil_toks, fold)
-                if any(toks[i:i + n] == dept_toks for i in range(len(toks) - n + 1)):
-                    return True, "dept"
+        if IdentityIndex._names_in(rec.get("dept_names") or (rec["dept"],), affil_toks):
+            return True, "dept"
         # division: any distinctive word (>=5 chars) standing as a whole token
         for word in (rec["division"] or "").replace("&", " ").replace(",", " ").split():
             w = _norm(word)
@@ -1840,18 +1858,79 @@ class IdentityIndex:
         return False, None
 
     @staticmethod
+    def _names_in(names, affil_toks):
+        """Does any of `names` stand in `affil_toks` as consecutive whole tokens, compared
+        as `_dept_key` compares them? The department n-gram, shared with the college."""
+        for name in names:
+            name_n = _norm(name)
+            name_toks = _dept_key(name_tokens(name), False)
+            fold = len(name_toks) >= 2
+            if fold:
+                name_toks = _dept_key(name_toks, True)
+            n = len(name_toks)
+            if name_n and len(name_n) >= 4 and n:
+                toks = _dept_key(affil_toks, fold)
+                if any(toks[i:i + n] == name_toks for i in range(len(toks) - n + 1)):
+                    return True
+        return False
+
+    @staticmethod
+    def _college_match(rec, affil_toks):
+        """Does the affiliation text name the candidate's COLLEGE? Cornell Ithaca records
+        only: `college_names` is set by `load()` from identity_cornell.primary_college
+        through cornell_hr_feed.college_names, and a WCM record has none, so this is
+        False for every WCM candidate.
+
+        Why: a Cornell unit that is not a department -- an incubator, a center -- shows
+        on a byline only as its college ("College of Engineering, Cornell University"),
+        and the department test can never fire for its people. A problem report found
+        such a person with no affiliation credit at all against a homonym in another
+        college.
+
+        A SEPARATE, smaller signal than `_affil_match`: +0.10 in `_confidence` against
+        the department's +0.25, because a college holds hundreds of people where a
+        department holds dozens; and only when the department test did NOT fire, since a
+        department named already says the college. It is not `affil_dept_match`, so
+        `_rank_key`'s third element, top_affil_match and the backfill's
+        positive_evidence are all exactly what they were: the college moves the
+        confidence, the last sort key, and nothing else.
+
+        Same test as the department n-gram (`_names_in`), so every guarantee in
+        `_affil_match` carries over: whole words only ("Intercollege" is not "College"),
+        the institution names stripped first, and no window across `_AFFIL_SEP`, so a
+        college word in one affiliation string and the rest in another name nothing.
+        Every name in the legend is two or more words.
+
+        Measured over all 88,605 authorship_review rows on prod (2026-11-30, read-only),
+        stored candidates against today's roster: +0.10 on each Ithaca candidate with no
+        stored department match whose college the stored byline names, then re-sorted by
+        `_rank_key`. 9,190 of 14,611 Ithaca people have a college in the legend. Of the
+        42,485 rows with an Ithaca candidate, 9,536 gain credit on 10,234 candidate
+        entries (matches CREATED; none removed, the department test is untouched).
+        116 top picks move: 71 open, 45 assigned, 0 accepted. Of the 45 curator-resolved
+        ones, 3 are fixes, 1 a break and 41 neutral (40 resolved to someone not on the
+        list at all). Across the 8,400 affected resolved rows that list the resolved
+        person, that person gains the credit on 8,173 and a rival on 446; the resolved
+        person moves up a rank on 8, down on 1, and stays put on 8,391. The replay adds
+        to the STORED confidence (clipped at 1.0), so it is an approximation of a full
+        re-derive, not one."""
+        return bool(affil_toks and rec.get("college_names")
+                    and IdentityIndex._names_in(rec["college_names"], affil_toks))
+
+    @staticmethod
     def _confidence(given_match, cohort_size, affil_match, historical, penalty=0.0,
-                    venue=0.0):
+                    venue=0.0, college=False):
         """Explainable ordering aid, NOT a probability. `historical` is the flat
         person-type flag (alumni/inactive/emeritus); `penalty` is the already-capped
         temporal term from `temporal_penalty` (plus `netid_penalty` on an Ithaca record),
         applied exactly once and ONLY here — this is the single route by which staleness
         or NetID age reaches either sort key. `venue` is
         the signed, already-bounded term from `venue_fit.venue_term` (+0.15 / -0.20 / 0),
-        added before the clip and likewise the venue's only route to either key."""
+        added before the clip and likewise the venue's only route to either key.
+        `college` is `_college_match` (+0.10), never true alongside `affil_match`."""
         base = 0.50 if given_match == "full" else 0.25 if given_match == "initial" else 0.15
         rarity = 0.40 / max(cohort_size, 1)
-        affil = 0.25 if affil_match else 0.0
+        affil = 0.25 if affil_match else 0.10 if college else 0.0
         hist = -0.10 if historical else 0.0
         return round(max(0.0, min(1.0, base + rarity + affil + hist - penalty + venue)), 3)
 
@@ -2805,6 +2884,66 @@ def _selftest():
                                         "Bio and Environmental Engineer")),
              _affil_tokens(["Department of Biological and Environmental Engineering"]))
          == (False, None)),
+    ]
+
+    # --- college credit (_college_match): a unit that is not a department ----------
+    # Two Ithaca homonyms: one in an engineering incubator (college EN), one in
+    # Chemistry (college CAS). A byline naming only the college credits the first.
+    def college_rec(cwid, dept, code, campus_types=("cornell-ithaca",)):
+        r = IdentityIndex._record(dict(_ct_row, cwid=cwid, givenName="Quill",
+                                       surname="Zzyzx", primaryAcademicDepartment=dept),
+                                  campus_types=campus_types)
+        if r["campus"] == CAMPUS_ITHACA:
+            r["college_names"] = college_names(code)   # as load() sets it
+        return r
+
+    col_idx = IdentityIndex([college_rec("zzz9001", "Zzyzx Venture Incubator", "EN"),
+                             college_rec("xyz12", "Chemistry", "CAS")], campus=CAMPUS_ITHACA)
+
+    def col_on(*affils):
+        return {c["cwid"]: c
+                for c in col_idx.candidates("Zzyzx", "Quill", "Q", list(affils))[0]}
+
+    named = col_on("College of Engineering, Cornell University, Ithaca, NY")
+    _plain_conf = IdentityIndex._confidence("full", 2, False, False)
+    wcm_col = IdentityIndex([college_rec("abc1001", "Medicine", "EN", campus_types=())])
+    checks += [
+        ("college: a byline naming only the college credits the person in it, +0.10, "
+         "as a separate key; the department signal stays False",
+         named["zzz9001"]["affil_college_match"] is True
+         and named["zzz9001"]["affil_dept_match"] is False
+         and named["zzz9001"]["confidence"] == round(_plain_conf + 0.10, 3)
+         and "affil_college_match" not in named["xyz12"]
+         and named["xyz12"]["confidence"] == _plain_conf),
+        ("...and puts them first, on confidence alone (no change to the other sort keys)",
+         col_idx.candidates("Zzyzx", "Quill", "Q", ["College of Engineering, Ithaca"]
+                            )[0][0]["cwid"] == "zzz9001"),
+        ("...the college words inside other words are no college ('Intercollege of "
+         "Engineering')",
+         all("affil_college_match" not in c for c in col_on(
+             "Intercollege of Engineering Program, Cornell University, Ithaca").values())),
+        ("...nor across two affiliation strings (the `_AFFIL_SEP` seam)",
+         all("affil_college_match" not in c for c in col_on(
+             "Hillside College", "of Engineering Studies, Cornell University, Ithaca"
+         ).values())),
+        ("...a department match says the college already: dept credit, no college key",
+         "affil_college_match" not in col_on(
+             "Department of Chemistry, College of Arts and Sciences, Ithaca")["xyz12"]
+         and col_on("Department of Chemistry, College of Arts and Sciences, Ithaca"
+                    )["xyz12"]["affil_dept_match"] is True),
+        ("...a WCM record has no college and is unaffected, whatever the byline says",
+         "college_names" not in wcm_col.by_surname["zzyzx"][0]
+         and "affil_college_match" not in wcm_col.candidates(
+             "Zzyzx", "Quill", "Q", ["College of Engineering, Weill Cornell Medicine"])[0][0]
+         and IdentityIndex._college_match(wcm_col.by_surname["zzyzx"][0],
+                                          _affil_tokens(["College of Engineering"])) is False),
+        ("...the college is worth less than the department and never stacks on it",
+         IdentityIndex._confidence("initial", 2, False, False, college=True) == 0.55
+         and IdentityIndex._confidence("initial", 2, True, False, college=True)
+         == IdentityIndex._confidence("initial", 2, True, False) == 0.70),
+        ("...the loader is WCM-blind and fail-neutral",
+         IdentityIndex._load_cornell_colleges(None, CAMPUS_WCM) == {}
+         and IdentityIndex._load_cornell_colleges(None, CAMPUS_ITHACA) == {}),
     ]
 
     # A WCM person who is today the UNIQUE holder of their surname+initial, and an
