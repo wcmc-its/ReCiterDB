@@ -37,7 +37,7 @@ Known limit: a curator who rejects a paper in the seconds between this job's liv
 
   python3 orcidAutoAccept.py [--dry-run]              (default; reads live GoldStandard, writes the ledger)
   python3 orcidAutoAccept.py --apply [--uids a,b] [--limit N] [--max-per-run N]
-  python3 orcidAutoAccept.py --rollback-run <run_id> [--apply]
+  python3 orcidAutoAccept.py --rollback-run <run_id> [--uids a,b] [--apply]
   python3 orcidAutoAccept.py --selftest               (no network, no DB)
 Env: ORCID_AUTO_ACCEPT_MIN_SCORE (90; lower values are raised to 90),
   ORCID_AUTO_ACCEPT_MAX_PER_RUN (500; a runaway guard, not a throttle),
@@ -338,10 +338,12 @@ def rollback(a):
     cur.execute("SELECT cwid, pmid FROM orcid_auto_accept WHERE run_id = %s AND status = 'accepted' "
                 "ORDER BY cwid, pmid", (a.rollback_run,))
     by_person = defaultdict(list)
+    only = {u.strip().lower() for u in (a.uids or "").split(",") if u.strip()}
     for cwid, pmid in cur.fetchall():
-        by_person[cwid].append(int(pmid))
+        if not only or cwid.lower() in only:
+            by_person[cwid].append(int(pmid))
     if not by_person:
-        log(f"STOP: run {a.rollback_run} has no accepted rows")
+        log(f"STOP: run {a.rollback_run} has no accepted rows" + (" for those uids" if only else ""))
         return 2
     s, done, kept, failed = api_session(), 0, 0, 0
     for cwid, pmids in by_person.items():
@@ -435,7 +437,7 @@ def main():
     ap.add_argument("--apply", action="store_true", help="write to GoldStandard (or really roll back)")
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("--rollback-run", metavar="RUN_ID")
-    ap.add_argument("--uids", help="comma-separated cwids")
+    ap.add_argument("--uids", help="comma-separated cwids (with --rollback-run: only these people)")
     ap.add_argument("--limit", type=int, help="consider only the first N pairs")
     ap.add_argument("--max-per-run", type=int, help="overrides ORCID_AUTO_ACCEPT_MAX_PER_RUN")
     ap.add_argument("--max-seconds", type=int, default=0, help="stop starting people after this many seconds")
