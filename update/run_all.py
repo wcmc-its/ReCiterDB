@@ -520,6 +520,40 @@ def run_import_harvest():
         logger.exception(f"Import harvest failed (ignored — nothing is written outside its stats tables): {e}")
 
 
+def orcid_auto_accept_cmd(mode, max_seconds=0):
+    """The command for ORCID_AUTO_ACCEPT=off|dry-run|apply, or None when off. Anything
+    unrecognised is off. max_seconds > 0 adds the script's own deadline: run_script's
+    timeout is only checked when the script prints."""
+    mode = (mode or "off").strip().lower()
+    if mode not in ("dry-run", "apply"):
+        return None
+    cmd = f"python3 orcidAutoAccept.py --{mode}"
+    return f"{cmd} --max-seconds {int(max_seconds)}" if max_seconds and max_seconds > 0 else cmd
+
+
+def run_orcid_auto_accept():
+    """Accept a pending PubMed suggestion when the byline's target author carries the person's
+    Scholars-confirmed ORCID iD AND the score is 90 or above (orcidAutoAccept.py has the full
+    rule). dry-run writes only the orcid_auto_accept ledger; apply writes GoldStandard through
+    the ReCiter API, admin_feedback_log and the ledger.
+
+    SHIPS OFF: ORCID_AUTO_ACCEPT unset (or anything but dry-run/apply) skips it. Needs
+    setup/table_orcid_auto_accept_v3.21.sql. ORCID_AUTO_ACCEPT_MAX_PER_RUN (default 500) is a
+    runaway guard. Set the env with `kubectl set env`, never `kubectl apply`. Isolated: timed
+    out (ORCID_AUTO_ACCEPT_TIMEOUT_SECONDS, default 3600) and any failure is logged; it can
+    NEVER fail the nightly. An interrupted run is safe to repeat: accepted papers are no
+    longer pending."""
+    try:
+        timeout = int(os.getenv("ORCID_AUTO_ACCEPT_TIMEOUT_SECONDS", "3600"))
+        cmd = orcid_auto_accept_cmd(os.getenv("ORCID_AUTO_ACCEPT"), max(timeout - 120, 60))
+        if not cmd:
+            logger.info("ORCID auto-accept: ORCID_AUTO_ACCEPT=%s — skipped", os.getenv("ORCID_AUTO_ACCEPT") or "off")
+            return
+        run_script("orcidAutoAccept", cmd, timeout_seconds=timeout)
+    except Exception as e:
+        logger.exception(f"ORCID auto-accept failed (ignored — the papers stay pending): {e}")
+
+
 def research_security_cmd(mode, max_seconds=0):
     """The command for RESEARCH_SECURITY_MODE=off|dry-run|apply, or None when off. Anything
     unrecognised is off: a typo in a CronJob env patch must not start writing. The script
@@ -853,8 +887,10 @@ def main():
                                               # person_author_id (Scopus AU-ID / OpenAlex author)
         run_import_harvest()                  # OFF unless IMPORT_HARVEST=dry-run: 3g harvest
                                               # measurement (stats tables only)
+        run_orcid_auto_accept()               # OFF unless ORCID_AUTO_ACCEPT=dry-run|apply: accept
+                                              # pending papers with the confirmed iD and score 90+
         run_aar_close_attributed()            # nightly: dismiss already-attributed open AAR rows (#186)
-        run_aar_reconcile_drift_if_due()      # OFF unless AAR_DRIFT_CADENCE is set: refresh open AAR
+        run_aar_reconcile_drift_if_due()     # OFF unless AAR_DRIFT_CADENCE is set: refresh open AAR
                                               # rows whose stored evidence columns no longer match
                                               # what the matcher would write (#186)
 
