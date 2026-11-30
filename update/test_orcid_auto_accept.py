@@ -54,4 +54,19 @@ guard = src.index("if overall_success and aar_lanes_safe():")
 call = src.index("        run_orcid_auto_accept()")
 assert guard < call < src.index("        run_aar_close_attributed()"), "hook is outside the guarded block"
 print("  PASS hook sits inside the person_article guard, before the AAR closer")
+
+# The Confirmed iD lane emitter: same gate shape, runs after the auto-accept, and the drift
+# replay must leave its rows alone.
+import aar_emit_confirmed_orcid                  # noqa: E402
+from run_all import confirmed_orcid_lane_cmd     # noqa: E402
+assert aar_emit_confirmed_orcid.selftest() == 0
+for value, want in [(None, None), ("on", None), ("aply", None),
+                    ("dry-run", "python3 aar_emit_confirmed_orcid.py --dry-run"),
+                    (" APPLY ", "python3 aar_emit_confirmed_orcid.py --apply")]:
+    assert confirmed_orcid_lane_cmd(value) == want, (value, confirmed_orcid_lane_cmd(value))
+lane = src.index("        run_confirmed_orcid_lane()")
+assert call < lane < src.index("        run_aar_close_attributed()"), "lane hook must follow the auto-accept"
+picks = open(os.path.join(HERE, "aar_report_changed_picks.py")).read()
+assert "classification <> 'suggested'" in picks[picks.index("def _open_rows"):picks.index("def _open_rows") + 900]
+print("  PASS confirmed-iD lane: selftest, env gate, hook order, drift replay skips its rows")
 print("test_orcid_auto_accept: PASS")

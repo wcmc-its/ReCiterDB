@@ -554,6 +554,37 @@ def run_orcid_auto_accept():
         logger.exception(f"ORCID auto-accept failed (ignored — the papers stay pending): {e}")
 
 
+def confirmed_orcid_lane_cmd(mode):
+    """The command for AAR_CONFIRMED_ORCID_LANE=off|dry-run|apply, or None when off. Anything
+    unrecognised is off."""
+    mode = (mode or "off").strip().lower()
+    if mode not in ("dry-run", "apply"):
+        return None
+    return f"python3 aar_emit_confirmed_orcid.py --{mode}"
+
+
+def run_confirmed_orcid_lane():
+    """Rows for Publication Manager's "Confirmed iD" lane: pending suggestions whose byline
+    carries the person's Scholars-confirmed ORCID iD and that orcidAutoAccept.py does not take
+    (aar_emit_confirmed_orcid.py has the full rule). dry-run writes nothing; apply inserts new
+    authorship_review rows and dismisses its own stale ones.
+
+    SHIPS OFF: AAR_CONFIRMED_ORCID_LANE unset (or anything but dry-run/apply) skips it. Set
+    the env with `kubectl set env`, never `kubectl apply`. Isolated: timed out
+    (AAR_CONFIRMED_ORCID_LANE_TIMEOUT_SECONDS, default 900) and any failure is logged; it can
+    NEVER fail the nightly."""
+    try:
+        cmd = confirmed_orcid_lane_cmd(os.getenv("AAR_CONFIRMED_ORCID_LANE"))
+        if not cmd:
+            logger.info("Confirmed-iD lane: AAR_CONFIRMED_ORCID_LANE=%s — skipped",
+                        os.getenv("AAR_CONFIRMED_ORCID_LANE") or "off")
+            return
+        run_script("aarEmitConfirmedOrcid", cmd,
+                   timeout_seconds=int(os.getenv("AAR_CONFIRMED_ORCID_LANE_TIMEOUT_SECONDS", "900")))
+    except Exception as e:
+        logger.exception(f"Confirmed-iD lane failed (ignored — yesterday's rows stand): {e}")
+
+
 def research_security_cmd(mode, max_seconds=0):
     """The command for RESEARCH_SECURITY_MODE=off|dry-run|apply, or None when off. Anything
     unrecognised is off: a typo in a CronJob env patch must not start writing. The script
@@ -889,6 +920,8 @@ def main():
                                               # measurement (stats tables only)
         run_orcid_auto_accept()               # OFF unless ORCID_AUTO_ACCEPT=dry-run|apply: accept
                                               # pending papers with the confirmed iD and score 90+
+        run_confirmed_orcid_lane()            # OFF unless AAR_CONFIRMED_ORCID_LANE=dry-run|apply:
+                                              # confirmed-iD suggestions the auto-accept leaves
         run_aar_close_attributed()            # nightly: dismiss already-attributed open AAR rows (#186)
         run_aar_reconcile_drift_if_due()     # OFF unless AAR_DRIFT_CADENCE is set: refresh open AAR
                                               # rows whose stored evidence columns no longer match
