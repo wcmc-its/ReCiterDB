@@ -33,6 +33,8 @@ COPY update/updateOrcidSuggestions.py ./
 COPY update/collectArticleOrcids.py ./
 COPY update/authorIdSuggestions.py ./
 COPY update/importHarvest.py ./
+# OFF unless ORCID_AUTO_ACCEPT is set (v3.21).
+COPY update/orcidAutoAccept.py ./
 # Research-security collection (OFF unless RESEARCH_SECURITY_MODE is set; v3.13).
 # collectAffiliations.py imports watchlist_patterns, enrichArticles and aar_universe.
 COPY update/watchlist_patterns.py ./
