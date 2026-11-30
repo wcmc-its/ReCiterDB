@@ -85,12 +85,30 @@ assert outcome(lambda: 1 / 0) == (("raised", "ZeroDivisionError"), "failed", "Ze
 assert outcome(exits(0), lambda code: ("partial", "failed steps: retrieveNIH"))[1:] == \
     ("partial", "failed steps: retrieveNIH")
 
+# SIGTERM closes the row and exits 143, even when the job swallows SystemExit.
+import os, signal
+
+
+def swallows_system_exit():
+    try:
+        os.kill(os.getpid(), signal.SIGTERM)
+    except (Exception, SystemExit):
+        return 0
+    return 0
+
+
+signal.signal(signal.SIGTERM, signal.SIG_DFL)
+assert outcome(swallows_system_exit) == (("exit", 143), "failed", "SIGTERM (deadline or eviction)")
+signal.signal(signal.SIGTERM, signal.SIG_DFL)
+
 # 3. A whole-run start closes stale rows first; a step start does not. Timestamps come
 #    from the database in UTC.
 db = FakeDb()
 job_run._conn = lambda: db
 assert job_run.start("j") == 1
-assert db.sql[0][0].startswith("UPDATE job_run SET status='failed'") and db.sql[0][1] == (job_run.STALE_DETAIL, "j")
+assert db.sql[0][0].startswith("UPDATE job_run SET status='failed'")
+assert "pod <=> %s OR started_at <" in db.sql[0][0], "must not close an overlapping live run"
+assert db.sql[0][1][:2] == (job_run.STALE_DETAIL, "j")
 assert db.sql[1][0].startswith("INSERT INTO job_run")
 db.sql.clear()
 assert job_run.start("j", step="s") == 2

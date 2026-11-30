@@ -1275,7 +1275,7 @@ def main():
 
 
 if __name__ == "__main__":
-    if "--report" in sys.argv:          # read-only, leaves no job_run row
-        raise SystemExit(main())
+    if len(sys.argv) > 1:               # --report, --hosts, --max-pages: not the weekly run,
+        raise SystemExit(main())        # so no job_run row
     import job_run
     raise SystemExit(job_run.run("reciterdb-web-seeds", main))

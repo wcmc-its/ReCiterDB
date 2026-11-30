@@ -20,7 +20,13 @@ import sys
 logger = logging.getLogger("job_run")
 
 STALE_DETAIL = "no end row (pod killed, restarted or hung)"
+STALE_HOURS = 20    # under every job's interval, over a manual run overlapping a scheduled one
 RETENTION_DAYS = 180
+
+
+class Terminated(BaseException):
+    """SIGTERM. A BaseException of our own, because jobs catch SystemExit around optional
+    work (buildIdentity's optional sources) and would carry on past a plain sys.exit."""
 
 
 def _conn():
@@ -59,17 +65,23 @@ def _execute(statements):
 def start(job, step=None):
     """Insert a `running` row and return its id (None if the write failed).
 
-    A whole-run start (step=None) first closes any row of this job still `running`: its
-    pod was killed before it could write an end row."""
+    A whole-run start (step=None) first closes rows of this job still `running` whose
+    pod was killed before it could write an end row: rows from this same pod (a container
+    restart) and rows older than STALE_HOURS. Not every running row: a manual run that
+    overlaps a scheduled one must not mark it failed, since Scholars copies a finished
+    row once and would keep the wrong status."""
+    pod = os.environ.get("HOSTNAME")
     statements = []
     if step is None:
         statements.append((
             "UPDATE job_run SET status='failed', completed_at=UTC_TIMESTAMP(3), detail=%s "
-            "WHERE job=%s AND status='running'", (STALE_DETAIL, job)))
+            "WHERE job=%s AND status='running' "
+            "AND (pod <=> %s OR started_at < UTC_TIMESTAMP() - INTERVAL %s HOUR)",
+            (STALE_DETAIL, job, pod, STALE_HOURS)))
     statements.append((
         "INSERT INTO job_run (job, step, started_at, status, pod, image) "
         "VALUES (%s, %s, UTC_TIMESTAMP(3), 'running', %s, %s)",
-        (job, step, os.environ.get("HOSTNAME"), os.environ.get("IMAGE_TAG"))))
+        (job, step, pod, os.environ.get("IMAGE_TAG"))))
     return _execute(statements)
 
 
@@ -93,11 +105,14 @@ def run(job, fn, classify=None):
     Entry points leave through sys.exit, so SystemExit is caught, recorded and re-raised.
     classify(exit_code) -> (status, detail) overrides the default (0/None = success, else
     failed) for jobs with their own notion of partial. SIGTERM (activeDeadlineSeconds, pod
-    eviction) is turned into exit 143 so the row is closed `failed` the same day; a script
-    that installs its own handler afterwards keeps it."""
+    eviction) closes the row `failed` the same day and exits 143; a script that installs
+    its own handler afterwards keeps it."""
+    def _terminate(*_):
+        raise Terminated()
+
     if signal.getsignal(signal.SIGTERM) is signal.SIG_DFL:
         try:
-            signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+            signal.signal(signal.SIGTERM, _terminate)
         except ValueError:  # not the main thread
             pass
     run_id = start(job)
@@ -113,6 +128,9 @@ def run(job, fn, classify=None):
             status, detail = "failed", f"exit {code}"
         finish(run_id, status, detail=detail)
         raise
+    except Terminated:
+        finish(run_id, "failed", detail="SIGTERM (deadline or eviction)")
+        sys.exit(143)
     except BaseException as e:
         finish(run_id, "failed", detail=f"{type(e).__name__}: {e}")
         raise
