@@ -7,6 +7,8 @@ import sys
 import psutil   # for memory logging (pip install psutil)
 from botocore.config import Config        
 
+import job_run
+
 LOG_FILE = os.environ['LOG_FILE']
 S3_BUCKET = os.environ['S3_BUCKET']
 S3_KEY_PREFIX = os.environ['S3_KEY_PREFIX']
@@ -33,7 +35,22 @@ def log_memory_usage(label=""):
     logger.info(f"[MEMORY] {label} - RSS: {mem_mb:.2f} MB")
 
 # ------------- Script Runner -------------
+JOB = "reciterdb"
+FAILED_STEPS = []   # every step that failed tonight, isolated lanes included (job_run detail)
+SOFT_FAILURES = []  # failed NON_BLOCKING_SCRIPTS steps: the run is `partial`, not `success`
+
+
 def run_script(name, cmd, timeout_seconds=None):
+    """_run_script inside a job_run step row, so a slow night can be read step by step."""
+    step_id = job_run.start(JOB, step=name)
+    ok = _run_script(name, cmd, timeout_seconds)
+    job_run.finish(step_id, "success" if ok else "failed")
+    if not ok:
+        FAILED_STEPS.append(name)
+    return ok
+
+
+def _run_script(name, cmd, timeout_seconds=None):
     start_ts = time.time()
     logger.info("")
     logger.info("======================================")
@@ -872,7 +889,7 @@ def main():
     ]
 
     overall_success = True
-    soft_failures = []  # R1 (PM #1105): failed NON_BLOCKING_SCRIPTS steps, reported at the end
+    soft_failures = SOFT_FAILURES  # R1 (PM #1105): failed NON_BLOCKING_SCRIPTS steps, reported at the end
 
     # External-source projection MUST run before nightlyIndexing so the reporting SP
     # (STEP 6b) unions freshly-loaded external_article rows (ReCiterDB #101). Isolated,
@@ -938,6 +955,7 @@ def main():
         logger.error(f"❌ NON-BLOCKING STEP FAILED: {name} — its data is stale (see the step log above)")
     # --- end R1 ---
 
+    job_run.prune()
     upload_log_to_s3()
 
     if not overall_success:
@@ -952,5 +970,15 @@ def main():
     logger.info("All scripts completed successfully 🎉")
     sys.exit(0)
 
+def run_status(exit_code):
+    """job_run status for the whole night: failed on a blocking step (non-zero exit),
+    partial when only NON_BLOCKING_SCRIPTS steps failed, else success. detail names every
+    failed step, isolated lanes included."""
+    detail = ("failed steps: " + ", ".join(FAILED_STEPS)) if FAILED_STEPS else None
+    if exit_code not in (None, 0):
+        return "failed", detail or f"exit {exit_code}"
+    return ("partial" if SOFT_FAILURES else "success"), detail
+
+
 if __name__ == "__main__":
-    main()
+    job_run.run(JOB, main, classify=run_status)

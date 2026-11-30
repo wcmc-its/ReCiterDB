@@ -48,6 +48,7 @@ import logging
 import os
 import re
 import signal
+import sys
 import threading
 import time
 import unicodedata
@@ -1274,4 +1275,7 @@ def main():
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    if "--report" in sys.argv:          # read-only, leaves no job_run row
+        raise SystemExit(main())
+    import job_run
+    raise SystemExit(job_run.run("reciterdb-web-seeds", main))

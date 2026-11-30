@@ -476,5 +476,8 @@ if __name__ == "__main__":
     a = ap.parse_args()
     if a.demo:
         demo()
+    elif a.apply and not a.netids:      # the full monthly run; dry runs and --netids leave no row
+        import job_run
+        job_run.run("reciterdb-cornell-sync", lambda: main(True))
     else:
         main(a.apply, a.netids)

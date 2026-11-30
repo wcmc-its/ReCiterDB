@@ -2435,5 +2435,8 @@ if __name__ == "__main__":
         spike()
     elif "--side-tables" in sys.argv:   # identity_* mirrors only; identity untouched
         load_side_tables(dry_run="--dry-run" in sys.argv)
+    elif "--dry-run" in sys.argv:
+        main(dry_run=True)
     else:
-        main(dry_run="--dry-run" in sys.argv)
+        import job_run              # a dry run writes nothing, so it leaves no job_run row
+        job_run.run("reciterdb-identity", main)

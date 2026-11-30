@@ -14,6 +14,10 @@ spec:
   concurrencyPolicy: Forbid
   jobTemplate:
     spec:
+      # 10h: a normal night is ~3h, the slowest seen 4h53m. Without it a hung job stays
+      # Running and concurrencyPolicy: Forbid skips every later night. NOT applied by the
+      # pipeline (it only sets the image): kubectl patch or apply this by hand.
+      activeDeadlineSeconds: 36000
       template:
         spec:
           containers:

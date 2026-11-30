@@ -27,6 +27,9 @@ COPY update/retrieveExternalArticles.py ./
 COPY update/externalAbstractImport.py ./
 COPY update/enrichArticles.py ./
 COPY update/run_all.py ./
+# job_run ledger (v3.22): imported by run_all.py, buildIdentity.py, webPageSeeds.py and
+# syncCornellIdentities.py.
+COPY update/job_run.py ./
 COPY update/updateOrcidSuggestions.py ./
 # OFF unless ARTICLE_ORCID is set (v3.18). Imports updateOrcidSuggestions, enrichArticles,
 # aar_universe_openalex, aar_universe_scopus and identity_index.
