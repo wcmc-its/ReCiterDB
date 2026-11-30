@@ -165,7 +165,11 @@ def _open_rows(engine, source):
         cols = ", ".join(aar_db.present_cols(c, _SELECT_COLS))
         rows = c.execute(text(
             f"SELECT {cols} FROM authorship_review "
-            "WHERE source=:s AND status='open'"), {"s": source}).mappings().all()
+            # 'suggested' open rows belong to aar_emit_confirmed_orcid.py (built from
+            # person_article, not from a matcher replay): re-ranking or reclassifying them
+            # here would move them out of the Confirmed iD lane.
+            "WHERE source=:s AND status='open' "
+            "AND (classification IS NULL OR classification <> 'suggested')"), {"s": source}).mappings().all()
     return [dict(r) for r in rows]
 
 
