@@ -438,6 +438,22 @@ def _scopus_get(query, start):
     raise RuntimeError("Scopus search failed after retries")
 
 
+def own_entry(entries, ext):
+    """The search result that IS the row's document, for a replay that queries by DOI.
+
+    A DOI is not unique in Scopus: the chapters of a book often share one, so DOI(x)
+    can return many records in no stable order. Taking the first one replays a
+    different document's author list. Prefer the record whose EID is the row's stored
+    external_id; with no stored id, or none matching, fall back to the first record
+    (the old behaviour) only when it is the only one."""
+    entries = [e for e in entries or [] if "error" not in e]
+    if ext:
+        for e in entries:
+            if str(e.get("eid") or "").replace("2-s2.0-", "") == str(ext):
+                return e
+    return entries[0] if len(entries) == 1 else None
+
+
 def _chunks(seq, n):
     seq = list(seq)
     for i in range(0, len(seq), n):
