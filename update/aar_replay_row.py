@@ -136,15 +136,16 @@ def _scopus_author(row):
     if not query:
         raise Unresolvable("the row has neither a DOI nor a Scopus id")
     entries = scop._scopus_get(query, 0).get("search-results", {}).get("entry") or []
-    if not entries or "error" in entries[0]:
+    entry = scop.own_entry(entries, ext)
+    if entry is None:
         raise Unresolvable("Scopus no longer returns this document")
     wcm, ithaca = scop.load_family_afids(), scop.load_family_afids(scop.ITHACA_AFID_LIST)
     # The lane is not stored. The two sweeps decide it by afid, WCM first
     # (wcm_authorships yield_to), so the same two calls recover it.
     for lane, family, yield_to in (("scopus", wcm, frozenset()), ("scopus-ithaca", ithaca, wcm)):
-        for i, _n, au, _hits in scop.wcm_authorships(entries[0], family, yield_to):
+        for i, _n, au, _hits in scop.wcm_authorships(entry, family, yield_to):
             if i == row["author_position"] - 1:
-                return lane, au, scop._pub_year(entries[0])
+                return lane, au, scop._pub_year(entry)
     raise Unresolvable("the author at this position carries no WCM or Ithaca afid in Scopus now")
 
 

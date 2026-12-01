@@ -697,7 +697,7 @@ def _replay_scopus(rows, idx, limit=None):
         try:
             res = scop._scopus_get(query, 0).get("search-results", {})
             entries = res.get("entry", []) or []
-            entry = entries[0] if entries and "error" not in entries[0] else None
+            entry = scop.own_entry(entries, ext)
             hit = None
             if entry is not None:
                 for pos, _n, au, _hits in scop.wcm_authorships(entry, family):
