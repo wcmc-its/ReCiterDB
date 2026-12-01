@@ -703,6 +703,27 @@ def recheck_open_scopus(run_ts, source="scopus"):
 
 
 # ---- driver -----------------------------------------------------------------
+def replay_author(entry, position, idx):
+    """(author block, index to rank it against) for the author at 0-based `position` of
+    a re-fetched document, or None. For the replay tools: the row does not store which
+    lane wrote it, so the two sweeps' own afid rule recovers it -- WCM first, then
+    Ithaca yielding dual-afid authors to WCM (`wcm_authorships` yield_to). An Ithaca-lane
+    author is ranked against the Ithaca roster alone, as that lane's `run` ranks them
+    (`_roster`); with no Ithaca roster to hand the answer is None, never a WCM ranking
+    of a Cornell author. Before this the replays knew only the WCM family, so every
+    Ithaca-lane row was reported unresolvable (3,627 on 2026-12-01)."""
+    wcm, ithaca = load_family_afids(), load_family_afids(ITHACA_AFID_LIST)
+    for _i, _n, au, _hits in wcm_authorships(entry, wcm):
+        if _i == position:
+            return au, idx
+    ith_idx = idx if getattr(idx, "campus", None) == CAMPUS_ITHACA else getattr(idx, "ithaca", None)
+    if ith_idx is not None:
+        for _i, _n, au, _hits in wcm_authorships(entry, ithaca, wcm):
+            if _i == position:
+                return au, ith_idx
+    return None
+
+
 def _roster(campus):
     """The WCM lane matches against BOTH campuses, picked per author (`_campuses`); the
     Ithaca lane only ever sees authors with no WCM afid, so it keeps the one roster."""
