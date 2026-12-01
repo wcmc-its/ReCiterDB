@@ -278,7 +278,6 @@ def _classify_scopus(rows, idx, limit=None):
     `_split_byline`) -- bounds live API calls to roughly the true affected set rather
     than all ~4,940 open scopus rows."""
     rows = rows[:limit] if limit else rows
-    family = scop.load_family_afids()
 
     _orcid_guard(rows, idx, "scopus")
     candidate_stale, matched = [], []
@@ -320,20 +319,17 @@ def _classify_scopus(rows, idx, limit=None):
             res = scop._scopus_get(query, 0).get("search-results", {})
             entries = res.get("entry", []) or []
             entry = scop.own_entry(entries, ext)
-            hit = None
-            if entry is not None:
-                for pos, _n, au, _hits in scop.wcm_authorships(entry, family):
-                    if pos == r["author_position"] - 1:
-                        hit = au
-                        break
-            if hit is None:
+            found = (scop.replay_author(entry, r["author_position"] - 1, idx)
+                     if entry is not None else None)
+            if found is None:
                 unresolvable.append(r)
             else:
+                hit, lane_idx = found
                 # No venue subfield (v3.14): the venue term re-orders a candidate list
                 # and never empties one, and empty-or-not is all this sweep asks. The
                 # byline ORCID (v3.15) can fill an empty one, so it is passed.
                 cands, _cohort = scop.wcm_lane_candidates(
-                    idx, hit, scop._pub_year(entry), byline_orcid=r.get("byline_orcid"))
+                    lane_idx, hit, scop._pub_year(entry), byline_orcid=r.get("byline_orcid"))
                 if cands:
                     matched.append(r)
                 else:

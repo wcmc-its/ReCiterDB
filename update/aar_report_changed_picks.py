@@ -650,7 +650,6 @@ def _replay_orcid_guard(rows, idx, lane="scopus"):
 
 def _replay_scopus(rows, idx, limit=None):
     rows = rows[:limit] if limit else rows
-    family = scop.load_family_afids()
     venue_lookup = _replay_venue_lookup(rows, idx)
     _replay_orcid_guard(rows, idx)
 
@@ -698,17 +697,14 @@ def _replay_scopus(rows, idx, limit=None):
             res = scop._scopus_get(query, 0).get("search-results", {})
             entries = res.get("entry", []) or []
             entry = scop.own_entry(entries, ext)
-            hit = None
-            if entry is not None:
-                for pos, _n, au, _hits in scop.wcm_authorships(entry, family):
-                    if pos == r["author_position"] - 1:
-                        hit = au
-                        break
-            if hit is None:
+            found = (scop.replay_author(entry, r["author_position"] - 1, idx)
+                     if entry is not None else None)
+            if found is None:
                 unresolvable.append(r)
             else:
+                hit, lane_idx = found
                 cands, _cohort = scop.wcm_lane_candidates(
-                    idx, hit, scop._pub_year(entry), None,
+                    lane_idx, hit, scop._pub_year(entry), None,
                     _venue_kw(venue_lookup, r).get("venue_subfield"),
                     r.get("byline_orcid"))
                 top = cands[0] if cands else None
