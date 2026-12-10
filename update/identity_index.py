@@ -27,10 +27,12 @@ And to the BYLINE ORCID (v3.15): the external lanes store the ORCID the source a
 to a byline author, and on a Cornell Ithaca byline (any external byline once
 AAR_BYLINE_ORCID_WCM is on as well) the person that ORCID is on file for
 leads the candidate list, whether or not the name reached them. Off unless
-AAR_BYLINE_ORCID=on. See `byline_orcid_enabled`.
+AAR_BYLINE_ORCID=on. See `byline_orcid_enabled`. With AAR_BYLINE_ORCID_PERSON on too,
+the iDs Scholars confirms on its Not in Scholars list (scholars_person_orcid, v3.23) count
+as Scholars-confirmed. See `byline_orcid_person_enabled`.
 
 Env: DB_USERNAME/DB_PASSWORD/DB_HOST/DB_NAME (reciterdb, read-only); AAR_VENUE_FIT;
-AAR_BYLINE_ORCID; AAR_BYLINE_ORCID_WCM.
+AAR_BYLINE_ORCID; AAR_BYLINE_ORCID_WCM; AAR_BYLINE_ORCID_PERSON.
 """
 import difflib, logging, os, re, unicodedata
 from collections import Counter
@@ -678,6 +680,12 @@ def venue_fit_enabled():
 #                          either campus (scholar_active.campus). Columns from v3.16; a
 #                          table without them is simply no Scholars source.
 #   'affiliation_manager'  cornell_pub_orcid_mapping, the v3.15 list. Ithaca fallback.
+#                          With AAR_BYLINE_ORCID_PERSON=on as well, also the 'confirmed'
+#                          rows of scholars_person_orcid (v3.23): Scholars' decisions on
+#                          its Not in Scholars list (alumni, former scholars, people RPM
+#                          sent). Same label. scholar_active wins for a cwid in both, the
+#                          two-people rule (d) runs across both tables, and a cwid not in
+#                          identity is skipped and counted (it is on no roster).
 #   'inferred'             pubsource_orcid_person (CWID, inferred), the nightly suggestion
 #                          built from accepted articles. WCM fallback, and since
 #                          2026-11-23 an Ithaca one too, after Cornell's list, for the
@@ -786,7 +794,18 @@ ORCID_SCHOLARS, ORCID_AFFILIATION_MANAGER, ORCID_INFERRED = (
 _SCHOLARS_CAMPUS = {"wcm": CAMPUS_WCM, "ithaca": CAMPUS_ITHACA}    # scholar_active.campus
 
 
-def orcid_sources(scholars, ithaca_fallback=(), wcm_fallback=(), ithaca_people=frozenset()):
+def byline_orcid_person_enabled():
+    """AAR_BYLINE_ORCID_PERSON=on AND AAR_BYLINE_ORCID_WCM is on (which needs
+    AAR_BYLINE_ORCID): the labelled maps also take the Not in Scholars confirmations of
+    scholars_person_orcid (v3.23). A fourth switch for the second's reason: the first two
+    are on in production, so merging must not change picks the night it deploys. Anything
+    else, a typo included, is off, and nothing reads that table."""
+    return (byline_orcid_wcm_enabled()
+            and (os.environ.get("AAR_BYLINE_ORCID_PERSON") or "").strip().lower() == "on")
+
+
+def orcid_sources(scholars, ithaca_fallback=(), wcm_fallback=(), ithaca_people=frozenset(),
+                  person_confirmed=(), identity_cwids=None, stats=None):
     """The labelled maps behind AAR_BYLINE_ORCID_WCM, one per campus, and the ORCIDs
     Scholars confirms for more than one person:
 
@@ -816,7 +835,27 @@ def orcid_sources(scholars, ithaca_fallback=(), wcm_fallback=(), ithaca_people=f
     2026-11-23: the nightly inference writes Ithaca netids too (138 on that date, 96 not in
     Cornell's list; as3527, Ajay Singh, from 5 accepted papers), and a WCM-only map can
     never match them. The list is still read once by `orcid_map`, so an ORCID it names for
-    two people is dropped whichever rosters they are on. Empty, everything stays on WCM."""
+    two people is dropped whichever rosters they are on. Empty, everything stays on WCM.
+
+    `person_confirmed` (AAR_BYLINE_ORCID_PERSON) is (cwid, orcid, status) rows of
+    scholars_person_orcid, the decisions Scholars made on its Not in Scholars list. Only
+    'confirmed' rows count; a dismissed one is ignored. They are Scholars-confirmed iDs
+    like scholar_active's, labelled 'scholars', and every rule above applies to them,
+    with three more:
+
+      * scholar_active wins. A cwid scholar_active holds an iD for takes nothing from
+        scholars_person_orcid: that row is from before the person became a scholar.
+      * The same-iD-two-people rule runs across BOTH tables: an ORCID confirmed for two
+        cwids anywhere names nobody and is returned for the log.
+      * The person has no campus there: they go to the roster `ithaca_people` puts them
+        on, the inferred list's rule (e).
+
+    `identity_cwids` (lower-cased), when given, is the roster's people. A
+    scholars_person_orcid cwid outside it can never be matched: its iD is mapped to
+    nobody and counted, but still leaves the fallbacks (rule (a): Scholars says it is
+    somebody else's). None means unknown, and nothing is skipped. `stats`, when a dict,
+    receives the counts for the log: person_confirmed, person_dismissed,
+    person_superseded (scholar_active won), person_not_in_identity."""
     confirmed, held = {}, set()
     for cwid, orcid, campus in scholars:
         orcid, cwid = bare_orcid(orcid), str(cwid or "").strip().lower()
@@ -824,6 +863,24 @@ def orcid_sources(scholars, ithaca_fallback=(), wcm_fallback=(), ithaca_people=f
         if orcid and cwid and campus:
             confirmed.setdefault(orcid, set()).add((cwid, campus))
             held.add((cwid, campus))
+    counts = Counter()
+    active_cwids = {cwid for cwid, _campus in held}
+    person_only = set()                  # (cwid, campus) held only through scholars_person_orcid
+    for cwid, orcid, status in person_confirmed:
+        orcid, cwid = bare_orcid(orcid), str(cwid or "").strip().lower()
+        if str(status or "").strip().lower() != "confirmed":
+            counts["person_dismissed"] += 1
+            continue
+        if not (orcid and cwid):
+            continue
+        if cwid in active_cwids:
+            counts["person_superseded"] += 1
+            continue
+        counts["person_confirmed"] += 1
+        campus = CAMPUS_ITHACA if cwid in ithaca_people else CAMPUS_WCM
+        confirmed.setdefault(orcid, set()).add((cwid, campus))
+        held.add((cwid, campus))
+        person_only.add((cwid, campus))
     out = {CAMPUS_WCM: {}, CAMPUS_ITHACA: {}}
     inferred = orcid_map(wcm_fallback)
     for campus, mapped, source in (
@@ -838,7 +895,13 @@ def orcid_sources(scholars, ithaca_fallback=(), wcm_fallback=(), ithaca_people=f
     for orcid, people in confirmed.items():
         if len(people) == 1:
             (cwid, campus), = people
+            if ((cwid, campus) in person_only and identity_cwids is not None
+                    and cwid not in identity_cwids):
+                counts["person_not_in_identity"] += 1
+                continue
             out[campus][orcid] = (cwid, ORCID_SCHOLARS)
+    if stats is not None:
+        stats.update(counts)
     return out, sorted(o for o, people in confirmed.items() if len(people) > 1)
 
 
@@ -1195,7 +1258,8 @@ class IdentityIndex:
             # roster depends on.
             dept_venue_fit = cls._load_dept_venue_fit(c, campus)
             orcid_cwid = cls._load_orcid_map(
-                c, campus, frozenset(str(k).strip().lower() for k in campus_types))
+                c, campus, frozenset(str(k).strip().lower() for k in campus_types),
+                identity_cwids=frozenset(str(r["cwid"]).strip().lower() for r in rows))
             netid_year = cls._load_netid_years(c, campus)
             college = cls._load_cornell_colleges(c, campus)
             grad_faculty = cls._load_grad_faculty(c, campus)
@@ -1271,7 +1335,7 @@ class IdentityIndex:
             return {}
 
     @staticmethod
-    def _load_orcid_map(conn, campus, ithaca_people=frozenset()):
+    def _load_orcid_map(conn, campus, ithaca_people=frozenset(), identity_cwids=None):
         """{bare ORCID: netid} from `cornell_pub_orcid_mapping` (`orcid_map`), or {} when
         the ORCID match does not apply: AAR_BYLINE_ORCID is not "on", this is not the
         Ithaca roster, or the table is not there (the dev instance has none).
@@ -1284,7 +1348,8 @@ class IdentityIndex:
         With AAR_BYLINE_ORCID_WCM on as well, the labelled map of `_load_orcid_sources`
         instead, for either campus. Off, this reads exactly what it read in v3.15."""
         if byline_orcid_wcm_enabled():
-            return IdentityIndex._load_orcid_sources(conn, campus, ithaca_people)
+            return IdentityIndex._load_orcid_sources(conn, campus, ithaca_people,
+                                                     identity_cwids)
         if campus != CAMPUS_ITHACA or not byline_orcid_enabled():
             return {}
         try:
@@ -1305,7 +1370,7 @@ class IdentityIndex:
             return {}
 
     @staticmethod
-    def _load_orcid_sources(conn, campus, ithaca_people=frozenset()):
+    def _load_orcid_sources(conn, campus, ithaca_people=frozenset(), identity_cwids=None):
         """{bare ORCID: (cwid, source)} for this campus from Scholars and the two
         fallback lists (`orcid_sources`), or {}. Called only with AAR_BYLINE_ORCID_WCM on.
 
@@ -1315,7 +1380,13 @@ class IdentityIndex:
         columns (or absent), cornell_pub_orcid_mapping or pubsource_orcid_person absent
         (the dev instance). A list that is there and cannot be read is a failure, and
         `_load_orcid_map`'s rule applies to the whole map: logged, {}, and the lane runs
-        without the match. Half a precedence rule is not applied."""
+        without the match. Half a precedence rule is not applied.
+
+        With AAR_BYLINE_ORCID_PERSON on as well, the 'confirmed' rows of
+        scholars_person_orcid (v3.23) join scholar_active as Scholars-confirmed iDs. Before
+        v3.23 is applied the table is absent: logged, and the map is built without it.
+        `identity_cwids` is the roster `load()` read; a confirmed cwid outside it is
+        skipped and counted in the log."""
         log = logging.getLogger(__name__)
 
         def has(table, columns=()):
@@ -1343,11 +1414,25 @@ class IdentityIndex:
             wcm = read(has("pubsource_orcid_person"), "pubsource_orcid_person table",
                        "SELECT personIdentifier, orcid FROM pubsource_orcid_person "
                        "WHERE personIdentifierType = 'CWID' AND confidence_type = 'inferred'")
+            person = (read(has("scholars_person_orcid"), "scholars_person_orcid table (v3.23)",
+                           "SELECT cwid, orcid, status FROM scholars_person_orcid "
+                           "WHERE status = 'confirmed'")
+                      if byline_orcid_person_enabled() else [])
             # `ithaca_people`: the roster's own campus test, read once by `load()` (rule
-            # (e) routes the inferred list by it).
-            maps, twice = orcid_sources(scholars, ithaca, wcm, ithaca_people)
+            # (e) routes the inferred list by it, and the scholars_person_orcid rows).
+            stats = {}
+            maps, twice = orcid_sources(scholars, ithaca, wcm, ithaca_people,
+                                        person_confirmed=person,
+                                        identity_cwids=identity_cwids, stats=stats)
+            if byline_orcid_person_enabled():
+                log.info("byline ORCID: scholars_person_orcid: %d confirmed rows read, %d where "
+                         "scholar_active holds the person (scholar_active wins), %d cwids "
+                         "not in identity (skipped)", stats.get("person_confirmed", 0),
+                         stats.get("person_superseded", 0),
+                         stats.get("person_not_in_identity", 0))
             if twice:
-                log.warning("byline ORCID: %d ORCIDs are confirmed in Scholars for more "
+                log.warning("byline ORCID: %d ORCIDs are confirmed in Scholars (scholar_active "
+                            "and scholars_person_orcid together) for more "
                             "than one person and are ignored: %s", len(twice),
                             ", ".join(twice[:20]) + (" ..." if len(twice) > 20 else ""))
             by_source = Counter(source for _cwid, source in maps[campus].values())
@@ -4233,6 +4318,119 @@ def _selftest():
         ("orcid wcm load: any list failing to read is a roster without the match on both "
          "campuses, not a failed load and not half the precedence rule",
          s_failed == [{}] * 6),
+    ]
+
+    # ---- scholars_person_orcid (AAR_BYLINE_ORCID_PERSON, v3.23) -------------------
+    # Scholars' Not in Scholars decisions. P_* are confirmed there; S_W stays the
+    # scholar_active iD of rh_w.
+    P_ALUM, P_TWICE, P_STALE, P_GONE, P_DISM, P_SELF = (
+        f"0000-0004-0000-000{k}" for k in range(1, 7))
+    p_stats = {}
+    p_maps, p_twice = orcid_sources(
+        [("rh_w", S_W, "wcm"), ("xc_w", P_TWICE, "wcm")],
+        wcm_fallback=[("ru_w", P_ALUM),                       # (a): Scholars says al_w
+                      ("bo_w", P_GONE)],                      # (a): ...even off the roster
+        person_confirmed=[("AL_W", P_ALUM, "confirmed"),
+                          ("al2_w", P_TWICE, "confirmed"),    # also scholar_active's xc_w
+                          ("rh_w", P_STALE, "confirmed"),     # rh_w is in scholar_active
+                          ("rh_w", S_W, "confirmed"),         # ...with the same iD
+                          ("gone_x", P_GONE, "confirmed"),    # not in identity
+                          ("dm_w", P_DISM, "dismissed"),
+                          ("dm2_w", P_SELF, "confirmed"),     # two people, both in this
+                          ("dm3_w", P_SELF, "confirmed")],    # table
+        identity_cwids=frozenset({"al_w", "al2_w", "rh_w", "ru_w", "bo_w", "dm_w",
+                                  "dm2_w", "dm3_w", "xc_w"}),
+        stats=p_stats)
+    # The byline reads "Ruth Lind", so the name alone ranks ru_w first.
+    p_people = [rec("Ada", "", "Lind", cwid="al_w"), rec("Ruth", "", "Lind", cwid="ru_w")]
+    p_before, _ = IdentityIndex(p_people).candidates("Lind", "Ruth", "R", wcm_affil)
+    p_cands, _ = IdentityIndex(p_people, orcid_cwid=p_maps[CAMPUS_WCM]).candidates(
+        "Lind", "Ruth", "R", wcm_affil, byline_orcid=P_ALUM)
+    checks += [
+        ("person orcid: a confirmed scholars_person_orcid iD ranks its person first, "
+         "labelled 'scholars', and beats a fallback list's claim on it",
+         p_maps[CAMPUS_WCM][P_ALUM] == ("al_w", ORCID_SCHOLARS)
+         and p_cands[0]["cwid"] == "al_w" and p_cands[0].get("orcid_match") is True
+         and p_cands[0].get("orcid_source") == ORCID_SCHOLARS
+         and p_before[0]["cwid"] == "ru_w" and "ru_w" in {c["cwid"] for c in p_cands}),
+        ("person orcid: an iD confirmed for two cwids across scholar_active and "
+         "scholars_person_orcid, or twice within scholars_person_orcid, is ignored and "
+         "returned for the log",
+         P_TWICE not in p_maps[CAMPUS_WCM] and P_SELF not in p_maps[CAMPUS_WCM]
+         and p_twice == sorted([P_TWICE, P_SELF])),
+        ("person orcid: scholar_active wins for a cwid in both tables: its iD stays, the "
+         "other row is not used, and the same iD in both is not a conflict",
+         p_maps[CAMPUS_WCM][S_W] == ("rh_w", ORCID_SCHOLARS)
+         and P_STALE not in p_maps[CAMPUS_WCM] and p_stats.get("person_superseded") == 2
+         and S_W not in p_twice),
+        ("person orcid: a cwid not in identity is skipped and counted, and its iD still "
+         "leaves the fallbacks",
+         P_GONE not in p_maps[CAMPUS_WCM] and p_stats.get("person_not_in_identity") == 1),
+        ("person orcid: a dismissed row is ignored",
+         P_DISM not in p_maps[CAMPUS_WCM] and P_DISM not in p_maps[CAMPUS_ITHACA]
+         and p_stats.get("person_dismissed") == 1),
+        ("person orcid: a cwid with a cornell-* person type goes to the Ithaca map; "
+         "no identity set given means nothing is skipped",
+         orcid_sources([], person_confirmed=[("pc_c", P_ALUM, "confirmed")],
+                       ithaca_people=frozenset({"pc_c"}))[0]
+         == {CAMPUS_WCM: {}, CAMPUS_ITHACA: {P_ALUM: ("pc_c", ORCID_SCHOLARS)}}),
+        ("person orcid: no scholars_person_orcid rows is exactly today's maps",
+         orcid_sources(*_SrcConn.ROWS.values()) == orcid_sources(
+             *_SrcConn.ROWS.values(), person_confirmed=[], identity_cwids=frozenset())),
+    ]
+
+    class _PersonConn(_SrcConn):
+        ROWS = dict(_SrcConn.ROWS, scholars_person_orcid=[("al_w", P_ALUM, "confirmed"),
+                                                          ("gone_x", P_GONE, "confirmed")])
+    _keep = {k: os.environ.pop(k, None)
+             for k in ("AAR_BYLINE_ORCID", "AAR_BYLINE_ORCID_WCM", "AAR_BYLINE_ORCID_PERSON")}
+    try:
+        logging.disable(logging.CRITICAL)
+        p_gated = []
+        for first, second, third in (("on", "on", None), ("on", "on", "true"),
+                                     ("on", None, "on"), (None, "on", "on")):
+            for k, v in (("AAR_BYLINE_ORCID", first), ("AAR_BYLINE_ORCID_WCM", second),
+                         ("AAR_BYLINE_ORCID_PERSON", third)):
+                os.environ.pop(k, None)
+                if v is not None:
+                    os.environ[k] = v
+            conn = _PersonConn()
+            p_gated.append((byline_orcid_person_enabled(),
+                            IdentityIndex._load_orcid_map(conn, CAMPUS_WCM),
+                            any("scholars_person_orcid" in q for q in conn.sql)))
+        os.environ.update(AAR_BYLINE_ORCID="on", AAR_BYLINE_ORCID_WCM="on",
+                          AAR_BYLINE_ORCID_PERSON=" On")
+        p_conn = _PersonConn()
+        p_on = IdentityIndex._load_orcid_map(p_conn, CAMPUS_WCM,
+                                             identity_cwids=frozenset({"al_w", "bo_w"}))
+        p_absent_conn = _PersonConn(absent=("scholars_person_orcid",))
+        p_absent = IdentityIndex._load_orcid_map(p_absent_conn, CAMPUS_WCM)
+        p_failed = IdentityIndex._load_orcid_map(_PersonConn(fail="scholars_person_orcid"),
+                                                 CAMPUS_WCM)
+    finally:
+        logging.disable(logging.NOTSET)
+        for k, v in _keep.items():
+            os.environ.pop(k, None)
+            if v is not None:
+                os.environ[k] = v
+    p_today = {S_W: ("rh_w", "scholars"), F_W: ("bo_w", "inferred")}
+    checks += [
+        ("person orcid load: the third switch off, a typo, or without the second or first "
+         "switch reads no scholars_person_orcid and builds today's map",
+         p_gated[:2] == [(False, p_today, False)] * 2
+         and [g[0] for g in p_gated[2:]] == [False, False]
+         and not any(g[2] for g in p_gated[2:])),
+        ("person orcid load: all on reads the confirmed rows, labelled 'scholars', and "
+         "skips the cwid not in identity",
+         p_on == dict(p_today, **{P_ALUM: ("al_w", "scholars")})
+         and any("status = 'confirmed'" in q for q in p_conn.sql)),
+        ("person orcid load: scholars_person_orcid absent (v3.23 not applied) is no "
+         "error: today's map, and the table is never queried",
+         p_absent == p_today
+         and not any("FROM scholars_person_orcid" in q for q in p_absent_conn.sql)),
+        ("person orcid load: a failed read of it is a roster without the match, as for "
+         "the other lists",
+         p_failed == {}),
     ]
 
     ok = True
