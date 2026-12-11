@@ -32,7 +32,8 @@ the iDs Scholars confirms on its Not in Scholars list (scholars_person_orcid, v3
 as Scholars-confirmed. See `byline_orcid_person_enabled`.
 
 Env: DB_USERNAME/DB_PASSWORD/DB_HOST/DB_NAME (reciterdb, read-only); AAR_VENUE_FIT;
-AAR_BYLINE_ORCID; AAR_BYLINE_ORCID_WCM; AAR_BYLINE_ORCID_PERSON.
+AAR_BYLINE_ORCID; AAR_BYLINE_ORCID_WCM; AAR_BYLINE_ORCID_PERSON;
+AAR_BYLINE_ORCID_PERSON_ROSTER.
 """
 import difflib, logging, os, re, unicodedata
 from collections import Counter
@@ -804,6 +805,75 @@ def byline_orcid_person_enabled():
             and (os.environ.get("AAR_BYLINE_ORCID_PERSON") or "").strip().lower() == "on")
 
 
+def byline_orcid_person_roster_enabled():
+    """AAR_BYLINE_ORCID_PERSON_ROSTER=on AND AAR_BYLINE_ORCID_WCM is on (which needs
+    AAR_BYLINE_ORCID): the WCM roster also holds the `person` rows that are not in
+    `identity` (`person_roster_records`), reachable by ORCID only. Separate from
+    AAR_BYLINE_ORCID_PERSON so each can be turned on alone."""
+    return (byline_orcid_wcm_enabled() and (os.environ.get(
+        "AAR_BYLINE_ORCID_PERSON_ROSTER") or "").strip().lower() == "on")
+
+
+# `person` also holds the external validation cohorts, keyed "<site>_<id>". An explicit
+# list, not "contains an underscore": a real cwid with one must not be dropped by it.
+# A leading underscore is a parked record (`_pab4001`, 8 on 2026-12-11).
+EXTERNAL_COHORT_PREFIXES = ("ucsf_", "ucdavis_", "ucsd_", "fredhutch_", "usc_", "ucla_",
+                            "uci_", "fh_", "_")
+
+
+def person_roster_records(rows, identity_cwids, ithaca_people=frozenset(), stats=None):
+    """Roster records for `person` rows that are not in `identity`
+    (AAR_BYLINE_ORCID_PERSON_ROSTER). `person` mirrors DynamoDB Identity, so these are
+    people ReCiter knows whom the directory build does not carry: 3,155 on 2026-12-11
+    (adf4003, added when a curator assigned her a paper).
+
+    Each record is marked `orcid_only`: `IdentityIndex` keeps it out of `by_surname`, so
+    the person is a candidate only for a byline whose ORCID is on file for them, never
+    by name. Their name and department are thinner than the directory's, and name
+    matching on them would add homonyms to every lane.
+
+    Left out, and counted in `stats` when it is a dict: a cwid `identity` holds
+    (in_identity), an external cohort (external), no lastName (no_surname), and Cornell
+    Ithaca people (ithaca: the `cornell-ithaca` person type, or primaryInstitution
+    'Cornell University'), who belong in `identity` through the Cornell feed.
+
+    `rows` are mappings with personIdentifier, firstName, middleName, lastName, title,
+    primaryOrganizationalUnit, primaryInstitution. Ids compare lower-cased."""
+    counts, out = Counter(), []
+    for r in rows:
+        cwid = str(r["personIdentifier"] or "").strip()
+        low = cwid.lower()
+        if not low or low in identity_cwids:
+            counts["in_identity"] += 1
+        elif low.startswith(EXTERNAL_COHORT_PREFIXES):
+            counts["external"] += 1
+        elif not (r["lastName"] or "").strip():
+            counts["no_surname"] += 1
+        elif (low in ithaca_people or (r["primaryInstitution"] or "").strip().lower()
+              == "cornell university"):
+            counts["ithaca"] += 1
+        else:
+            counts["added"] += 1
+            first = r["firstName"] or ""
+            out.append({
+                "cwid": cwid,
+                "given": first, "middle": r["middleName"] or "", "surname": r["lastName"],
+                "given_norm": _norm(first), "surname_norm": _norm(r["lastName"]),
+                "pref_norm": _norm(first),
+                "pref_full": " ".join(x for x in ((r[k] or "").strip() for k in (
+                    "firstName", "middleName", "lastName")) if x),
+                "dept": r["primaryOrganizationalUnit"] or "", "dept_names": (),
+                "division": "", "program": "", "title": r["title"] or "",
+                # ponytail: one label, not person_person_type's. It is display only;
+                # map the types if curators need them on the card.
+                "person_type": "Not in the directory", "historical": False,
+                "end_year": None, "campus": CAMPUS_WCM, "orcid_only": True,
+            })
+    if stats is not None:
+        stats.update(counts)
+    return out
+
+
 def orcid_sources(scholars, ithaca_fallback=(), wcm_fallback=(), ithaca_people=frozenset(),
                   person_confirmed=(), identity_cwids=None, stats=None):
     """The labelled maps behind AAR_BYLINE_ORCID_WCM, one per campus, and the ORCIDs
@@ -1111,6 +1181,10 @@ class IdentityIndex:
                 self.orcid_rec[orcid] = r
                 if source:
                     self.orcid_source[orcid] = source
+            if r.get("orcid_only"):
+                # A `person` row outside `identity` (`person_roster_records`): reachable
+                # through `orcid_rec` above and by no name, alternate names included.
+                continue
             self.by_surname.setdefault(r["surname_norm"], []).append(r)
             for alt in self._alt_records(r, alternate_names.get(r["cwid"])):
                 self.n_alt_names += 1
@@ -1251,6 +1325,10 @@ class IdentityIndex:
                 "WHERE i.surname IS NOT NULL AND i.surname <> ''")).mappings().all()
             campus_types = cls._campus_person_types(c)
             linked = cls._cornell_linked_cwids(c)
+            identity_cwids = {str(r["cwid"]).strip().lower() for r in rows}
+            ithaca_people = frozenset(str(k).strip().lower() for k in campus_types)
+            person_only = cls._load_person_roster(c, identity_cwids, ithaca_people)
+            identity_cwids.update(str(r["cwid"]).lower() for r in person_only)
             for cwid, names in accepted_byline_names(c.execute(
                     text(_ACCEPTED_BYLINES_SQL), {"min": ACCEPTED_BYLINE_MIN}).mappings()).items():
                 alternate_names[cwid] = names + alternate_names.get(cwid, [])
@@ -1258,8 +1336,7 @@ class IdentityIndex:
             # roster depends on.
             dept_venue_fit = cls._load_dept_venue_fit(c, campus)
             orcid_cwid = cls._load_orcid_map(
-                c, campus, frozenset(str(k).strip().lower() for k in campus_types),
-                identity_cwids=frozenset(str(r["cwid"]).strip().lower() for r in rows))
+                c, campus, ithaca_people, identity_cwids=frozenset(identity_cwids))
             netid_year = cls._load_netid_years(c, campus)
             college = cls._load_cornell_colleges(c, campus)
             grad_faculty = cls._load_grad_faculty(c, campus)
@@ -1269,11 +1346,35 @@ class IdentityIndex:
             if rec["campus"] == CAMPUS_ITHACA:
                 rec["netid_year"] = netid_year.get(str(rec["cwid"]).lower())
                 rec["college_names"] = college_names(college.get(str(rec["cwid"]).lower()))
-        idx = cls(records,
+        idx = cls(records + person_only,
                   campus=campus, alternate_names=alternate_names,
                   dept_venue_fit=dept_venue_fit, orcid_cwid=orcid_cwid)
         idx.grad_faculty = grad_faculty
         return idx
+
+    @staticmethod
+    def _load_person_roster(conn, identity_cwids, ithaca_people):
+        """The `person` rows outside `identity` as ORCID-only roster records
+        (`person_roster_records`), or [] with AAR_BYLINE_ORCID_PERSON_ROSTER off: the
+        table is then not read at all. `_load_orcid_map`'s failure rule: a roster
+        without them is yesterday's roster, so a failed read is logged and returns []."""
+        if not byline_orcid_person_roster_enabled():
+            return []
+        log = logging.getLogger(__name__)
+        try:
+            stats = {}
+            out = person_roster_records(conn.execute(text(
+                "SELECT personIdentifier, firstName, middleName, lastName, title, "
+                "primaryOrganizationalUnit, primaryInstitution FROM person")).mappings().all(),
+                identity_cwids, ithaca_people, stats)
+            log.info("byline ORCID: person roster: %d people outside identity added, by "
+                     "ORCID only (left out: %d external cohort, %d Cornell Ithaca, %d with "
+                     "no surname)", len(out), stats.get("external", 0),
+                     stats.get("ithaca", 0), stats.get("no_surname", 0))
+            return out
+        except Exception as e:                                       # noqa: BLE001
+            log.warning("person roster unavailable (%r); matching on identity alone", e)
+            return []
 
     @staticmethod
     def _load_grad_faculty(conn, campus):
@@ -1805,6 +1906,9 @@ class IdentityIndex:
                 # Only where it fired, by the rule of the keys below: every other entry,
                 # and every WCM one, keeps its exact bytes.
                 out[-1]["affil_college_match"] = True
+            if rec.get("orcid_only"):
+                # A `person` row outside `identity`: PM says so next to the name.
+                out[-1]["not_in_directory"] = True
             if self.campus != CAMPUS_WCM:
                 # Only off-WCM candidates say which campus they are: a WCM entry stays
                 # byte-for-byte what it was (the stored candidate_cwids_json and every
@@ -4431,6 +4535,86 @@ def _selftest():
         ("person orcid load: a failed read of it is a roster without the match, as for "
          "the other lists",
          p_failed == {}),
+    ]
+
+    # ---- person rows outside identity (AAR_BYLINE_ORCID_PERSON_ROSTER) -------------
+    R_FULLER, R_BOTH, R_NONE = (f"0000-0005-0000-000{k}" for k in range(1, 4))
+
+    def prow(cwid, first, last, inst="Weill Cornell Medicine"):
+        return {"personIdentifier": cwid, "firstName": first, "middleName": None,
+                "lastName": last, "title": "Fellow", "primaryOrganizationalUnit": "Medicine",
+                "primaryInstitution": inst}
+    r_stats = {}
+    r_recs = person_roster_records(
+        [prow("adf_r", "Adelaide", "Fuller"), prow("ucsf_123", "Ann", "Fuller"),
+         prow("_adf9", "Parked", "Fuller"), prow("nos_r", "No", ""),
+         prow("ith_r", "Ida", "Fuller", "Cornell University"), prow("typ_r", "Ty", "Fuller"),
+         prow("RH_W", "Rhea", "Weiss"), prow("two_r", "Tess", "Fuller")],
+        frozenset({"rh_w"}), frozenset({"typ_r"}), r_stats)
+    r_idn = rec("Anna", "", "Fuller", cwid="anf_w")
+    r_map = orcid_sources([], (), [("adf_r", R_FULLER), ("two_r", R_BOTH), ("anf_w", R_BOTH)])[0]
+    r_idx = IdentityIndex([r_idn] + r_recs, orcid_cwid=r_map[CAMPUS_WCM])
+    r_hit, r_n = r_idx.candidates("Fuller", "Adelaide", "A", byline_orcid=R_FULLER)
+    r_name, _ = r_idx.candidates("Fuller", "Adelaide", "A")
+    r_other, _ = r_idx.candidates("Fuller", "Adelaide", "A", byline_orcid=R_NONE)
+    r_both, _ = r_idx.candidates("Fuller", "Tess", "T", byline_orcid=R_BOTH)
+
+    class _RosterConn:
+        def __init__(self):
+            self.sql = []
+
+        def execute(self, stmt, *a):
+            self.sql.append(str(stmt))
+            return self
+
+        def mappings(self):
+            return self
+
+        def all(self):
+            return [prow("adf_r", "Adelaide", "Fuller")]
+    _keep = {k: os.environ.pop(k, None) for k in (
+        "AAR_BYLINE_ORCID", "AAR_BYLINE_ORCID_WCM", "AAR_BYLINE_ORCID_PERSON_ROSTER")}
+    try:
+        logging.disable(logging.CRITICAL)
+        r_gated = []
+        for env in ({}, {"AAR_BYLINE_ORCID": "on", "AAR_BYLINE_ORCID_WCM": "on"},
+                    {"AAR_BYLINE_ORCID": "on", "AAR_BYLINE_ORCID_PERSON_ROSTER": "on"},
+                    {"AAR_BYLINE_ORCID": "on", "AAR_BYLINE_ORCID_WCM": "on",
+                     "AAR_BYLINE_ORCID_PERSON_ROSTER": "on"}):
+            for k in _keep:
+                os.environ.pop(k, None)
+            os.environ.update(env)
+            conn = _RosterConn()
+            r_gated.append((len(IdentityIndex._load_person_roster(conn, set(), frozenset())),
+                            len(conn.sql)))
+    finally:
+        logging.disable(logging.NOTSET)
+        for k, v in _keep.items():
+            os.environ.pop(k, None)
+            if v is not None:
+                os.environ[k] = v
+    checks += [
+        ("person roster: only plain cwids outside identity are added; an external cohort, "
+         "a parked id, a blank surname, Cornell Ithaca (by type or institution) and a cwid "
+         "identity holds (any case) are left out and counted",
+         [r["cwid"] for r in r_recs] == ["adf_r", "two_r"]
+         and r_stats == {"added": 2, "external": 2, "no_surname": 1, "ithaca": 2,
+                         "in_identity": 1}),
+        ("person roster: the person is a candidate for the byline carrying their iD, added "
+         "by the ORCID and marked not_in_directory",
+         [(c["cwid"], c.get("orcid_match"), c.get("orcid_added"), c.get("not_in_directory"),
+           c["given_match"], c["name"]) for c in r_hit if c.get("orcid_match")]
+         == [("adf_r", True, True, True, "full", "Adelaide Fuller")] and r_n == 2
+         and "not_in_directory" not in next(c for c in r_hit if c["cwid"] == "anf_w")),
+        ("person roster: by name alone, or with somebody else's iD, they never appear",
+         [c["cwid"] for c in r_name] == ["anf_w"] == [c["cwid"] for c in r_other]
+         and all("fuller" != k or len(v) == 1 for k, v in r_idx.by_surname.items())),
+        ("person roster: an iD inferred for an identity person and a person-only one "
+         "names nobody",
+         R_BOTH not in r_idx.orcid_rec and not any("orcid_match" in c for c in r_both)),
+        ("person roster: the switch off, or on without AAR_BYLINE_ORCID_WCM, reads no "
+         "person table and adds nobody; all on adds them",
+         r_gated == [(0, 0), (0, 0), (0, 0), (1, 1)]),
     ]
 
     ok = True
