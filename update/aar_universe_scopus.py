@@ -77,7 +77,7 @@ _PM_SLEEP = 0.12 if _PUBMED_API_KEY else 0.34   # 10 req/s with key, 3/s without
 PUBMED_STATS = {"calls": 0, "failures": 0}   # this run; see _pubmed_esearch
 
 
-def _pubmed_esearch(term):
+def _pubmed_esearch(term, retmax=1):
     """esearch result dict for a PubMed term (throttled, retrying), or None on
     persistent failure — the safe direction: an unresolved DOI/title stays a scopus
     row and is re-checked next run rather than being silently dropped.
@@ -87,7 +87,7 @@ def _pubmed_esearch(term):
     PubMed, and queue every work the DOI drop should have removed. run() checks
     pubmed_unreliable() before it writes."""
     PUBMED_STATS["calls"] += 1
-    params = {"db": "pubmed", "term": term, "retmax": 1, "retmode": "json",
+    params = {"db": "pubmed", "term": term, "retmax": retmax, "retmode": "json",
               "tool": "reciterdb-aar-scopus", "email": os.environ.get("NCBI_EMAIL", "")}
     if _PUBMED_API_KEY:
         params["api_key"] = _PUBMED_API_KEY
@@ -186,12 +186,61 @@ def title_in_pubmed(title, author_last=None):
     it only ever proposes a candidate matched_pmid for a curator to confirm or
     reject via matched_pmid_verdict."""
     title = (title or "").strip()
-    if not title:
+    if len(_title_key(title)) < 25:   # too short ever to count (same_title): skip the call
         return None
     term = f"{title}[ti]"
     if author_last:
         term += f" AND {author_last}[au]"
-    return _pubmed_pmid(term)
+    # Unquoted [ti] ANDs the words in any order, so the first hit is often a different paper
+    # that only shares them ("Joints" -> "Total knee arthroplasty in Charcot ... joints").
+    # Measured 2026-12-12 on the 400 open title flags: 292 named a PMID whose title was not
+    # the doc's. So a hit counts only when its own title is the doc's title (same_title).
+    j = _pubmed_esearch(term, retmax=5)
+    try:
+        ids = [i for i in j["idlist"] if str(i).isdigit()]
+    except (KeyError, TypeError):
+        return None
+    titles = pubmed_titles(ids)
+    return next((int(i) for i in ids if same_title(title, titles.get(str(i)))), None)
+
+
+_TAG = re.compile(r"<[^>]+>")
+
+
+def _title_key(t):
+    return re.sub(r"[^a-z0-9]", "", _TAG.sub("", t or "").lower())
+
+
+def same_title(a, b):
+    """True when two titles are the same once tags, case, spaces and punctuation are gone,
+    and long enough to mean it: a short title ("Preface", "Hepatology Highlights", a
+    one-word book chapter) names many different works, so it never counts as a twin.
+    ponytail: a 25-character floor, not a list of generic titles; revisit if real short
+    twins show up in the duplicates queue."""
+    ka = _title_key(a)
+    return len(ka) >= 25 and ka == _title_key(b)
+
+
+def pubmed_titles(pmids):
+    """pmid (str) -> PubMed title, one esummary call. {} on any failure: no title means
+    no twin, the safe direction for a flag a curator would otherwise have to clear."""
+    pmids = [str(p) for p in pmids if str(p).isdigit()]
+    if not pmids:
+        return {}
+    params = {"db": "pubmed", "id": ",".join(pmids), "retmode": "json",
+              "tool": "reciterdb-aar-scopus", "email": os.environ.get("NCBI_EMAIL", "")}
+    if _PUBMED_API_KEY:
+        params["api_key"] = _PUBMED_API_KEY
+    for attempt in range(3):
+        try:
+            r = requests.get(f"{EUTILS}/esummary.fcgi", params=params, timeout=60)
+            if r.status_code == 200:
+                res = r.json().get("result") or {}
+                return {p: (res.get(p) or {}).get("title") or "" for p in pmids}
+        except (requests.RequestException, ValueError):
+            pass
+        time.sleep(1.5 * (attempt + 1))
+    return {}
 
 
 def issn_in_pubmed(issn):
@@ -1129,6 +1178,13 @@ def _selftest():
         ok &= bool(cond)
         print(f"  [{'OK' if cond else '** FAIL'}] {label}")
 
+    check("same_title ignores case, punctuation and tags",
+          same_title("Novel genes required for the fitness of Streptococcus pyogenes",
+                     "Novel Genes Required for the Fitness of <i>Streptococcus pyogenes</i>."))
+    check("same_title refuses a title that only shares words",
+          not same_title("Total knee arthroplasty in joints", "Total knee arthroplasty in Charcot and Charcot-like joints."))
+    check("same_title refuses short generic titles even when equal",
+          not same_title("Hepatology Highlights", "Hepatology Highlights.") and not same_title("Preface", "Preface"))
     check("numeric scopus id strips '2-s2.0-' prefix",
           _numeric_scopus_id("2-s2.0-105037523511") == "105037523511")
     check("container doi derived from book chapter",
@@ -1531,10 +1587,12 @@ def _selftest():
     # ---- v2.7 (#951 Layer 1): matched-PMID resolution, offline via a monkeypatched
     # _pubmed_esearch (canned esearchresult dicts keyed by exact term). Restored in
     # `finally` no matter what fails, so a later selftest run is never left patched.
-    global _pubmed_esearch
-    _real_esearch = _pubmed_esearch
+    global _pubmed_esearch, pubmed_titles
+    _real_esearch, _real_titles = _pubmed_esearch, pubmed_titles
     canned = {}
-    _pubmed_esearch = lambda term: canned.get(term)
+    _pubmed_esearch = lambda term, retmax=1: canned.get(term)
+    pubmed_titles = lambda ids: {"41": "Total knee arthroplasty in Charcot-like joints of the hip.",
+                                 "42": "Predominant downgaze ophthalmoparesis in anti-Hu encephalomyelitis."}
     try:
         canned['"10.1/hit"[DOI]'] = {"count": "1", "idlist": ["12345678"]}
         check("doi_in_pubmed returns the int PMID on a hit",
@@ -1555,13 +1613,19 @@ def _selftest():
         check("_pubmed_pmid returns the int PMID on a clean hit",
               _pubmed_pmid("clean hit") == 999)
 
-        canned["T[ti] AND Smith[au]"] = {"count": "1", "idlist": ["42"]}
-        check("title_in_pubmed returns the int PMID on a hit",
-              title_in_pubmed("T", "Smith") == 42)
+        T = "Predominant downgaze ophthalmoparesis in anti-hu encephalomyelitis"
+        canned[f"{T}[ti] AND Smith[au]"] = {"count": "2", "idlist": ["41", "42"]}
+        check("title_in_pubmed returns the hit whose title is the doc's, not the first word match",
+              title_in_pubmed(T, "Smith") == 42)
+        canned["Joints in arthroplasty of the knee[ti]"] = {"count": "1", "idlist": ["41"]}
+        check("title_in_pubmed returns None when no hit has the doc's own title",
+              title_in_pubmed("Joints in arthroplasty of the knee") is None)
+        check("title_in_pubmed skips a short title without a lookup",
+              title_in_pubmed("Joints", "Smith") is None)
         check("title_in_pubmed returns None for an empty title (no lookup)",
               title_in_pubmed("") is None and title_in_pubmed(None) is None)
     finally:
-        _pubmed_esearch = _real_esearch
+        _pubmed_esearch, pubmed_titles = _real_esearch, _real_titles
 
     # A persistent PubMed failure is still None to callers, but now it is counted, and
     # pubmed_unreliable() trips at >=3 failures above the rate. requests/time stubbed.

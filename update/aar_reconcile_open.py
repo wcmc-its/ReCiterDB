@@ -456,24 +456,61 @@ def _load_class_b_modules():
 # ============================================================================
 # CLASS A -- already-attributed dismissal
 # ============================================================================
+def _counterpart_pmids(r, titles):
+    """The PubMed records a pmid-less (Scopus/OpenAlex) row is the same paper as: its twin
+    (matched_pmid, no curator verdict) and the PubMed matches a parked Accept hit
+    (accept_conflict_matches, TITLE_YEAR_MATCH). Each only when its title is the row's own
+    (same_title): the producer's old word-match flags and generic titles ("Hepatology
+    Highlights") name different works, and closing those as duplicates would hide a paper.
+    `titles` is pmid (str) -> PubMed title for the twins; matches carry their own title."""
+    from aar_universe_scopus import same_title
+    out = []
+    if r.get("matched_pmid") is not None and r.get("matched_pmid_verdict") is None:
+        if same_title(r.get("title"), titles.get(str(r["matched_pmid"]))):
+            out.append(int(r["matched_pmid"]))
+    m = r.get("accept_conflict_matches")
+    if r.get("accept_conflict") and m:
+        m = json.loads(m) if isinstance(m, str) else m
+        for x in (m or {}).get("matches") or []:
+            if (x.get("type") == "TITLE_YEAR_MATCH" and str(x.get("id") or "").isdigit()
+                    and same_title(r.get("title"), x.get("title"))):
+                out.append(int(x["id"]))
+    return out
+
+
 def _class_a_candidates(engine):
     """id -> {row, via_attr, via_gold, reason} for every OPEN row whose stored top_cwid
     already holds its pmid, per gate.attributions() (person_article ACCEPTED, via
     analysis_summary_author) and/or GoldStandard.knownpmids (batched). See the module
     docstring's DETERMINING ATTRIBUTION section for why these two and not the score-
-    rescore path."""
+    rescore path.
+
+    A pmid-less row counts too when top_cwid already holds the PubMed record it is the
+    same paper as (_counterpart_pmids): the duplicates queue's "Keep PubMed record",
+    decided for the curator. Measured 2026-12-12: ~44 twins + ~60 parked Accepts."""
     from sqlalchemy import text
+    from aar_universe_scopus import pubmed_titles
     with engine.connect() as c:
         rows = c.execute(text(
-            "SELECT id, source, pmid, top_cwid, note, resolved_at "
+            "SELECT id, source, pmid, top_cwid, note, resolved_at, title, matched_pmid, "
+            "matched_pmid_verdict, accept_conflict, accept_conflict_matches "
             "FROM authorship_review "
-            "WHERE status='open' AND pmid IS NOT NULL AND top_cwid IS NOT NULL"
+            "WHERE status='open' AND top_cwid IS NOT NULL AND (pmid IS NOT NULL "
+            "OR (matched_pmid IS NOT NULL AND matched_pmid_verdict IS NULL) "
+            "OR accept_conflict IS NOT NULL)"
         )).mappings().all()
     rows = [dict(r) for r in rows]
-    print(f"      open rows with a pmid and a proposal (CLASS A candidate pool): "
-          f"{len(rows)}", flush=True)
+    twins = sorted({r["matched_pmid"] for r in rows if r["pmid"] is None and r["matched_pmid"] is not None})
+    titles = {}
+    for k in range(0, len(twins), 200):
+        titles.update(pubmed_titles(twins[k:k + 200]))
+    for r in rows:
+        r["_pmids"] = [r["pmid"]] if r["pmid"] is not None else _counterpart_pmids(r, titles)
+    rows = [r for r in rows if r["_pmids"]]
+    print(f"      open rows with a pmid (or a same-title PubMed counterpart) and a proposal "
+          f"(CLASS A candidate pool): {len(rows)}", flush=True)
 
-    pmids = sorted({r["pmid"] for r in rows})
+    pmids = sorted({p for r in rows for p in r["_pmids"]})
     attr = gate.attributions(pmids)  # pmid -> [(cwid, pos, names), ...]
     print(f"      gate.attributions() resolved {len(attr)} of {len(pmids)} distinct "
           f"pmids to at least one attributed cwid", flush=True)
@@ -485,17 +522,27 @@ def _class_a_candidates(engine):
 
     hits = {}
     for r in rows:
-        via_attr = any(_cwid_eq(r["top_cwid"], c) for c, _pos, _names in attr.get(r["pmid"], ()))
         known, _rej = gold.get(r["top_cwid"], (set(), set()))
-        via_gold = r["pmid"] in known
+        for pmid in r["_pmids"]:
+            via_attr = any(_cwid_eq(r["top_cwid"], c) for c, _pos, _names in attr.get(pmid, ()))
+            via_gold = pmid in known
+            if via_attr or via_gold:
+                break
         if not (via_attr or via_gold):
             continue
         signal = ("person_article ACCEPTED + GoldStandard knownpmids" if via_attr and via_gold
                   else "person_article ACCEPTED" if via_attr else "GoldStandard knownpmids")
-        reason = _class_a_reason(r["top_cwid"], r["pmid"], signal)
+        reason = (_class_a_reason(r["top_cwid"], pmid, signal) if r["pmid"] is not None
+                  else _class_a_dup_reason(r["top_cwid"], pmid, signal))
         hits[r["id"]] = {"row": r, "via_attr": via_attr, "via_gold": via_gold,
-                         "reason": reason}
+                         "reason": reason, "pmid": pmid}
     return hits
+
+
+def _class_a_dup_reason(cwid, pmid, signal):
+    """The 'auto:' note for a pmid-less row closed as the same paper as a PubMed record its
+    person already holds. Worded like PM's own "Keep PubMed record" note ("dup of PMID N")."""
+    return f"auto: dup of PMID {pmid}, which {cwid} already holds via {signal}"
 
 
 def _class_a_reason(cwid, pmid, signal):
@@ -509,7 +556,7 @@ def _class_a_ledger_entry(hit, run_ts, applied):
     r = hit["row"]
     return {
         "id": r["id"], "class": "A", "rule": "already_attributed",
-        "source": r["source"], "pmid": r["pmid"], "top_cwid": r["top_cwid"],
+        "source": r["source"], "pmid": r["pmid"], "held_pmid": hit.get("pmid"), "top_cwid": r["top_cwid"],
         "via_attr": hit["via_attr"], "via_gold": hit["via_gold"],
         "before": {"status": "open", "note": r["note"], "resolved_at": r["resolved_at"]},
         "after": {"status": "dismissed", "note_appended": hit["reason"], "resolved_at": run_ts},
@@ -1196,6 +1243,21 @@ def _selftest():
           a2.apply is True and a2.class_a_only is True)
 
     # CLASS A's reason string format (T3): "auto: ..." into note, not dup_reason.
+    tw = {"title": "Predominant downgaze ophthalmoparesis in anti-Hu encephalomyelitis",
+          "matched_pmid": 111, "matched_pmid_verdict": None, "accept_conflict": "Possible duplicate.",
+          "accept_conflict_matches": json.dumps({"matches": [
+              {"type": "TITLE_YEAR_MATCH", "id": "222", "title": "Predominant downgaze ophthalmoparesis in anti-hu encephalomyelitis."},
+              {"type": "TITLE_YEAR_MATCH", "id": "333", "title": "Something else entirely, but long enough"},
+              {"type": "TITLE_YEAR_MATCH_EXTERNAL", "id": "2-s2.0-1", "title": "Predominant downgaze ophthalmoparesis in anti-Hu encephalomyelitis"}]})}
+    check("counterparts: same-title twin and same-title PubMed match, nothing else",
+          _counterpart_pmids(tw, {"111": "Predominant downgaze ophthalmoparesis in anti-Hu encephalomyelitis."}) == [111, 222])
+    check("counterparts: a word-match twin (different title) is not a counterpart",
+          _counterpart_pmids(dict(tw, accept_conflict=None), {"111": "Total knee arthroplasty in Charcot joints"}) == [])
+    check("counterparts: a curator's verdict takes the twin out",
+          _counterpart_pmids(dict(tw, accept_conflict=None, matched_pmid_verdict="distinct"),
+                             {"111": tw["title"]}) == [])
+    check("dup reason reads like PM's own note",
+          _class_a_dup_reason("abc123", 42, "person_article ACCEPTED").startswith("auto: dup of PMID 42, which abc123"))
     r = _class_a_reason("abc123", 42424133, "person_article ACCEPTED")
     check("CLASS A reason uses the 'auto:' note convention (#181)",
           r == "auto: already attributed (#181): abc123 already holds pmid "
