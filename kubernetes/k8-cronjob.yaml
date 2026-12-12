@@ -157,6 +157,12 @@ spec:
                   name: reciterdb-configmap
                   key: NCBI_EMAIL
                   optional: true
+            # External records cutover (3b, 2026-12-10): PM writes external_record directly
+            # (EXTERNAL_STORE=mysql), so the nightly no longer scans DynamoDB ExternalArticle and
+            # builds external_article from external_record only. Set live the same day with
+            # `kubectl set env`; listed here so the manifest matches the live object.
+            - name: EXTERNAL_DYNAMO_SYNC
+              value: "off"
             # Research-security collection (collectAffiliations.py, v3.13) also uses
             # OPENALEX_MAILTO, NCBI_EMAIL and PUBMED_API_KEY above. RESEARCH_SECURITY_MODE
             # (off|dry-run|apply) is deliberately NOT listed: it ships off and is turned on
