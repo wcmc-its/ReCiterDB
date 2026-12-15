@@ -71,24 +71,29 @@ phases:
           docker logout $REPOSITORY_URI
           aws eks update-kubeconfig --name $EKS_CLUSTER_NAME --region us-east-1 --role-arn $EKS_KUBECTL_ROLE_ARN
           kubectl set image cronjob/$CRON_JOB_NAME $CRON_JOB_NAME=$REPOSITORY_URI:$TAG -n reciter
-          # CRON_JOB_NAME carries a single name, so the identity cronjob would
-          # otherwise stay pinned at whatever tag it was applied with while
-          # reciterdb moved on -- silently running stale code, the way
-          # reciter-scopus-prod sat 238 days old. Same image, same tag; skipped
-          # without error if the cronjob has not been applied yet.
-          if kubectl -n reciter get cronjob reciterdb-identity >/dev/null 2>&1; then
-            kubectl set image cronjob/reciterdb-identity \
-              reciterdb-identity=$REPOSITORY_URI:$TAG -n reciter
-          fi
-          # Same reason, for the weekly Cornell web-page crawl (webPageSeeds.py).
-          if kubectl -n reciter get cronjob reciterdb-web-seeds >/dev/null 2>&1; then
-            kubectl set image cronjob/reciterdb-web-seeds \
-              reciterdb-web-seeds=$REPOSITORY_URI:$TAG -n reciter
-          fi
-          # Same reason, for the monthly Cornell identity sync (syncCornellIdentities.py).
-          if kubectl -n reciter get cronjob reciterdb-cornell-sync >/dev/null 2>&1; then
-            kubectl set image cronjob/reciterdb-cornell-sync \
-              reciterdb-cornell-sync=$REPOSITORY_URI:$TAG -n reciter
+          # The three helper cronjobs below are PROD cronjobs. Only the prod pipeline
+          # (CRON_JOB_NAME=reciterdb) may move them; a dev build (reciterdb-dev) must
+          # not repoint them at a dev image, and the dev deploy role has no RBAC on them.
+          if [ "$CRON_JOB_NAME" = reciterdb ]; then
+            # CRON_JOB_NAME carries a single name, so the identity cronjob would
+            # otherwise stay pinned at whatever tag it was applied with while
+            # reciterdb moved on -- silently running stale code, the way
+            # reciter-scopus-prod sat 238 days old. Same image, same tag; skipped
+            # without error if the cronjob has not been applied yet.
+            if kubectl -n reciter get cronjob reciterdb-identity >/dev/null 2>&1; then
+              kubectl set image cronjob/reciterdb-identity \
+                reciterdb-identity=$REPOSITORY_URI:$TAG -n reciter
+            fi
+            # Same reason, for the weekly Cornell web-page crawl (webPageSeeds.py).
+            if kubectl -n reciter get cronjob reciterdb-web-seeds >/dev/null 2>&1; then
+              kubectl set image cronjob/reciterdb-web-seeds \
+                reciterdb-web-seeds=$REPOSITORY_URI:$TAG -n reciter
+            fi
+            # Same reason, for the monthly Cornell identity sync (syncCornellIdentities.py).
+            if kubectl -n reciter get cronjob reciterdb-cornell-sync >/dev/null 2>&1; then
+              kubectl set image cronjob/reciterdb-cornell-sync \
+                reciterdb-cornell-sync=$REPOSITORY_URI:$TAG -n reciter
+            fi
           fi
         else
           echo "Not a pipeline-initiated deploy (initiator=${CODEBUILD_INITIATOR}, branch=${BRANCH})."
