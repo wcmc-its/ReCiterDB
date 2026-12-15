@@ -74,19 +74,19 @@ done
 # post_build runs even after a failed build. Run the real script from the buildspec with stub
 # docker/aws/kubectl: a failed build or a failed push must never reach `kubectl set image`.
 post_build=$(awk '/^  post_build:/{p=1} p && /^      - \|$/{f=1;next} p && f{sub(/^        /,"");print}' k8-buildspec.yml)
-post() {  # post <CODEBUILD_BUILD_SUCCEEDING> <docker exit code> -> commands that ran
+post() {  # post <CODEBUILD_BUILD_SUCCEEDING> <docker exit code> [cronjob] -> commands that ran
   local bin; bin=$(mktemp -d)
   printf '#!/bin/sh\necho "docker $*" >&3\nexit %s\n' "$2" > "$bin/docker"
   printf '#!/bin/sh\necho "kubectl $*" >&3\n' > "$bin/kubectl"
   printf '#!/bin/sh\nexit 0\n' > "$bin/aws"
   chmod +x "$bin"/*
   PATH="$bin:$PATH" DEPLOY=yes CODEBUILD_BUILD_SUCCEEDING="$1" REPOSITORY_URI=repo TAG=t \
-    CRON_JOB_NAME=reciterdb EKS_CLUSTER_NAME=c EKS_KUBECTL_ROLE_ARN=r \
+    CRON_JOB_NAME="${3:-reciterdb}" EKS_CLUSTER_NAME=c EKS_KUBECTL_ROLE_ARN=r \
     sh -c "$post_build" 3>&1 >/dev/null 2>&1
 }
-repoints() { post "$1" "$2" | grep -c 'kubectl set image'; }
-post_check() {  # post_check <expected cronjobs repointed> <succeeding> <docker exit> <description>
-  local got; got=$(repoints "$2" "$3")
+repoints() { post "$1" "$2" "${3:-}" | grep -c 'kubectl set image'; }
+post_check() {  # post_check <expected cronjobs repointed> <succeeding> <docker exit> <description> [cronjob]
+  local got; got=$(repoints "$2" "$3" "${5:-}")
   if [ "$got" = "$1" ]; then
     echo "[OK]   repointed=$got  $4"
   else
@@ -97,6 +97,7 @@ post_check() {  # post_check <expected cronjobs repointed> <succeeding> <docker 
 post_check 4 1 0 "good build and push repoint all four cronjobs"
 post_check 0 0 0 "failed build repoints nothing"
 post_check 0 1 1 "failed push repoints nothing"
+post_check 1 1 0 "dev build repoints only reciterdb-dev, never the prod helper cronjobs" reciterdb-dev
 
 # The old unguarded conditions must be gone from the build/deploy steps.
 if grep -qE '^\s+if expr "\$\{BRANCH\}"' k8-buildspec.yml; then
