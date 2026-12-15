@@ -751,6 +751,26 @@ def run_article_enrichment():
         logger.exception(f"Article enrichment failed (ignored — reporting unaffected): {e}")
 
 # ------------- AAR nightly closer: dismiss already-attributed open rows (#186) -------------
+def run_external_supersede_sweep():
+    """Supersede ACCEPTED external records whose DOI is an ACCEPTED PubMed paper of the same
+    person (supersedeExternalRecords.py has the rules). PM's own supersede runs once, at the
+    gold-standard write, and misses twins that reach person_article later.
+
+    SHIPS OFF: EXTERNAL_SUPERSEDE_SWEEP=dry-run|apply turns it on. Runs after the reporting
+    rebuild, so person_article is tonight's. Isolated: a failure is logged and can NEVER fail
+    the nightly."""
+    try:
+        mode = (os.getenv("EXTERNAL_SUPERSEDE_SWEEP") or "off").strip().lower()
+        if mode not in ("dry-run", "apply"):
+            logger.info("External supersede sweep: EXTERNAL_SUPERSEDE_SWEEP=%s — skipped", mode)
+            return
+        run_script("externalSupersedeSweep",
+                   "python3 supersedeExternalRecords.py" + (" --apply" if mode == "apply" else ""),
+                   timeout_seconds=int(os.getenv("EXTERNAL_SUPERSEDE_TIMEOUT_SECONDS", "900")))
+    except Exception as e:
+        logger.exception(f"External supersede sweep failed (ignored — reports already drop the twins): {e}")
+
+
 def run_aar_close_attributed():
     """Nightly DB-side closer for open AAR rows ReCiter has already attributed.
 
@@ -948,6 +968,7 @@ def main():
     # AAR closer (so tonight's dismissed review rows are out of the pending tier). Outside
     # the AAR guard: it is incremental, and a short person_article only delays collection.
     if overall_success:
+        run_external_supersede_sweep()        # OFF unless EXTERNAL_SUPERSEDE_SWEEP=dry-run|apply
         run_research_security()               # OFF unless RESEARCH_SECURITY_MODE=dry-run|apply (v3.13)
 
     # --- R1 (PM #1105): name the non-blocking steps that failed, last, so the log shows them ---
