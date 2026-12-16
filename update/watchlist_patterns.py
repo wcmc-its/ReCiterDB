@@ -11,7 +11,11 @@ Lists (list_code):
                           universities). Ported unchanged, with every false-positive
                           guard, from ReCiter Research/scripts/section1286_match.py;
                           test_watchlist_patterns.py holds the two tables equal.
-  usual-suspects          A short curated list (seed only; see the marked block below).
+  usual-suspects          A short curated list.
+  section-1286-designated The institutions the Defense Department designated: Table 1 of its
+                          FY2025 Section 1286 list. Not the House nominations above.
+  bis-entity-list-academic  Universities, institutes, academies and colleges on the BIS
+                          Entity List (inclusion rule above INSTITUTIONS).
   country-of-concern      Any affiliation in China (incl. Hong Kong and Macau), Russia,
                           Iran, North Korea, Cuba or Venezuela. entity = the country.
                           Started as a port of Scholars-Profile-System
@@ -24,7 +28,8 @@ Lists (list_code):
                           country. Its own code, so country-of-concern counts do not
                           change. A configured set of countries, not a transcription of one
                           published list. As wide a net: keep it out of entity totals too.
-  funding-flags           China Scholarship Council and named talent programs in grant
+  funding-flags           China Scholarship Council and named talent programs (the ported
+                          screen's 20, plus the six the FY2025 Section 1286 list names) in grant
                           metadata (match_funder). Paper-level: says nothing about which
                           author held the award.
 
@@ -50,7 +55,7 @@ NOT_OF = r'(?![\s,]+(of|for)\b)'  # "Hebei University" must not swallow "Hebei U
 
 # (list_code, category, list number or None, entity, regex, extra-required regex or None,
 #  exclusion regex or None). House entries test all three against the whole normalized
-#  string, as the original script does. Usual-suspects entries test them against one
+#  string, as the original script does. Every other list tests them against one
 #  ';'-separated clause at a time: all three must hold in the same clause.
 ENTITIES = []
 
@@ -213,7 +218,7 @@ for u in unis:
     add(U, *u)
 
 
-# ---- usual-suspects (SEED ONLY) -------------------------------------------------
+# ---- usual-suspects -------------------------------------------------
 # Entities of concern regardless of any one letter. No list numbers.
 def usual(cat, name, rx, req=None, excl=None):
     _add(USUAL, cat, None, name, rx, req, excl)
@@ -279,10 +284,426 @@ usual(P, 'PLA hospitals',
       _PLA_WORDS + r'[^;]{0,80}' + _HOSP + r'|' + _HOSP + r'[^;]{0,80}' + _PLA_WORDS +
       r'|' + _PLA_ACR + r'[^;,]{0,60}' + _HOSP + r'|' + _HOSP + r'[^;,]{0,60}' + _PLA_ACR, CN_PLACE)
 
-# >>> ADD HERE, FROM THE PUBLISHED LISTS (not from memory): the academic and research
-# >>> institutions on the designated Section 1286 list and on the BIS Entity List.
-# >>> One usual(category, entity, regex, required=None, excluded=None) line each, plus a
-# >>> positive and a namesake case in test_watchlist_patterns.py.
+# ---- section-1286-designated, bis-entity-list-academic ---------------------------
+# Transcribed from the published documents on 2026-12-16, not from memory.
+#
+# section-1286-designated (lists 'D'): Table 1 of "Fiscal Year 2025 Lists Published in
+#   Response to Section 1286 of the National Defense Authorization Act for Fiscal Year 2019",
+#   cleared 2026-06-26. The table has 130 rows; 129 are one entity each here and the Chinese
+#   Academy of Sciences row is one entity per affiliate it names (10).
+#   https://www.cto.mil/wp-content/uploads/2026/07/FY25-Section-1286-List.pdf
+# bis-entity-list-academic (lists 'E'): Supplement No. 4 to 15 CFR Part 744 (the BIS Entity
+#   List), eCFR text as of 2026-12-10.
+#   https://www.ecfr.gov/current/title-15/part-744/appendix-Supplement%20No.%204%20to%20Part%20744
+#   Inclusion rule. IN: an entry whose own name is a university, institute, academy or
+#   college, or a unit of the Chinese or Russian Academy of Sciences. OUT: (1) any entry with
+#   a company form (Co., Ltd., JSC, AO, LLC, Corp.) or holding company in one of its listed
+#   names; a state unitary enterprise (FSUE) is not treated as a company; (2) the research
+#   institutes of state industrial groups (AVIC, CASC, CASIC, CETC, CSSC), which are units of
+#   companies; (3) laboratories, supercomputing centers, research centers and design bureaus
+#   outside the two academies; (4) people and firms listed at an institute's address; (5)
+#   training businesses that are not schools of higher education (flight schools, Security 2
+#   Business Academy).
+#
+# The category is the country the document gives. An institution on both lists is one line
+# here and is stored once per list.
+#
+# Rows the patterns leave narrower than the document, on purpose:
+#   - "Chinese Academy of Sciences" alone does not match: the document says "and select
+#     affiliates", so only the affiliates it names do.
+#   - Aliases that are, or read as, another institution: Xi'an University of Technology,
+#     Luoyang Institute of Technology, Shenyang Institute of Technology, Army University,
+#     Institute / School of International Relations, Lebedev Institute, Ninth Academy, Ninth
+#     Institute, Key Laboratory of Signal Detection, and short acronyms (AMMS, BUPT, CSCC,
+#     CSU, IHEP, MAI, SUT, USTC and the like).
+#   - Generic names (an army, naval or air force school, "Institute of Solid State Physics")
+#     count only next to a place or parent that identifies them (_near).
+DESIGNATED = 'section-1286-designated'
+ENTITY_LIST = 'bis-entity-list-academic'
+
+
+def _ph(name):
+    """One listed name as a regex: whole words, flexible spacing and hyphens, and/&,
+    Defense/Defence, optional apostrophe. A trailing ~ refuses "... University of X"."""
+    bare = name.endswith('~')
+    rx = re.escape(name.rstrip('~')).replace(r'\ ', ' ').replace(r'\-', '-')
+    rx = rx.replace(' and ', ' (and|&) ').replace('Defense', 'Defen[cs]e').replace("'", "'?")
+    rx = re.sub(r'[ -]', r'[\\s-]+', rx.replace('[cs]', '\0')).replace('\0', '[cs]')
+    return r'\b' + rx + r'(?!\w)' + (NOT_OF if bare else '')
+
+
+def _near(names, ctx, gap=30):
+    """A generic name that counts only when ctx follows within gap characters of the same
+    clause, or comes directly before it. A local test, so two affiliations joined into one
+    string rarely vouch for each other."""
+    n = '(' + '|'.join(_ph(x) for x in names.split('|')) + ')'
+    return (n + r'(?![^;]{0,20}(Taiwan|Taipei|Taoyuan|\bUSA\b|United States|Pakistan))[^;]{0,' + str(gap) +
+            '}?(' + ctx + ')|(' + ctx + r")('s)?[\s,(]{1,3}" + n)
+
+
+_PRC = (r"(?<!Republic of )\bChina\b|People'?s Republic|\bChinese\b|(?-i:\bPLA\b)|Liberation Army|\bBeijing\b|"
+        r"\bBengbu\b|\bChangchun\b|\bChangsha\b|\bChongqing\b|\bDalian\b|\bGuilin\b|\bHarbin\b|\bHefei\b|"
+        r"\bLuoyang\b|\bNanjing\b|\bQingdao\b|\bQingzhou\b|\bShanghai\b|\bShijiazhuang\b|\bTianjin\b|"
+        r"\bWuhan\b|\bXi'?\s?an\b|\bXuzhou\b|\bYantai\b|\bZhengzhou\b")
+_RU = r"\bRussian?\b|\bRAS\b|\bMoscow\b|\bRAN\b"
+_SIB = r"Siberian Branch|\bSB[\s,]+(of[\s,]+)?(the[\s,]+)?(RAS|Russian)\b|Novosibirsk"
+
+
+def _mil(names):
+    return _near(names, _PRC)
+
+
+def _cas(name):
+    """A Chinese Academy of Sciences institute with the Academy right beside it."""
+    n, cas = _ph(name), r'(Chinese Academy of Sciences?|\bCAS\b)'
+    return n + r'[\s,(]*(of[\s]+)?(the[\s]+)?' + cas + '|' + cas + r"('s?)?[\s,]+" + n + r'(?![\s,]+(and|&)\b)'
+
+
+def _klab(topic):
+    return (r'(Key|State|National) Lab\w*\s+(of|for|on)\s+(Science and Technology (on|for)\s+(National Defen[cs]e on\s+)?)?'
+            + topic + r'|Science and Technology on ' + topic + r'[\w\s]{0,15}Lab|' + topic
+            + r'( Technology)?( National)?( Key)? Lab')
+
+
+# (lists, country, entity, names, [regexes]). names: '|'-separated, each exactly as the
+# document(s) spell it, matched by _ph(). regexes: everything that needs more than that,
+# including correct spellings where the document has a typo.
+INSTITUTIONS = [
+    # China
+    ('DE', 'China', 'Academy of Military Medical Sciences', 'Academy of Military Medical Sciences', []),
+    ('D', 'China', 'Air Force Aviation Institute', '', [_mil('Air Force Aviation Institute|Air Force Aviation University')]),
+    ('D', 'China', 'Air Force Command College', '', [_mil('Air Force Command College')]),
+    ('D', 'China', 'Air Force Communication NCO Academy', 'Air Force Communication NCO Academy', []),
+    ('D', 'China', 'Air Force Early Warning Academy', 'Air Force Early Warning Academy', []),
+    ('DE', 'China', 'Air Force Engineering University', '', [_mil('Air Force Engineering University')]),
+    ('D', 'China', 'Air Force Harbin Flight Academy', 'Air Force Harbin Flight Academy', []),
+    ('D', 'China', 'Air Force Logistics Academy', '', [_mil('Air Force Logistics Academy')]),
+    ('D', 'China', 'Air Force Medical University', '', [_mil('Air Force Medical University')]),
+    # "Shinjianzhuang" in the document; its native name is Shijiazhuang
+    ('D', 'China', 'Air Force Shijiazhuang Flight Academy', 'Air Force Shinjianzhuang Flight Academy',
+     [_ph('Air Force Shijiazhuang Flight Academy')]),
+    ('D', 'China', "Air Force Xi'an Flight Academy", "Air Force Xi'an Flight Academy", []),
+    ('D', 'China', 'Army Academy of Armored Forces', '', [_mil('Army Academy of Armored Forces')]),
+    ('D', 'China', 'Army Academy of Artillery and Air Defense', '', [_mil('Army Academy of Artillery and Air Defense')]),
+    ('D', 'China', 'Army Academy of Border and Coastal Defense', 'Army Academy of Border and Coastal Defense', []),
+    ('D', 'China', 'Army Aviation Academy', '', [_mil('Army Aviation Academy')]),
+    ('D', 'China', 'Army Engineering University', '', [_mil('Army Engineering University')]),
+    ('D', 'China', 'Army Infantry College', '', [_mil('Army Infantry College')]),
+    ('D', 'China', 'Army Institute of NBC Defense', '', [_mil('Army Institute of NBC Defense')]),
+    ('D', 'China', 'Army Logistics Academy', '', [_mil('Army Logistics Academy')]),
+    ('D', 'China', 'Army Medical University', '', [_mil('Army Medical University')]),
+    ('D', 'China', 'Army Military Transportation University', 'Army Military Transportation University', []),
+    ('D', 'China', 'Army Service Arms University', '',
+     [_mil('Army Service Arms University|Army Combat Arms University|Army Branches University')]),
+    ('D', 'China', 'Army Special Operations Academy', '', [_mil('Army Special Operations Academy')]),
+    ('D', 'China', 'ATR Defense S&T Key Laboratory of Intelligent Information Processing at Shenzhen University', '',
+     [r'(?-i:\bATR\b)[^;]{0,60}\bKey Lab[^;]{0,100}Shenzhen University|\bKey Lab[^;]{0,60}(?-i:\bATR\b)[^;]{0,60}Shenzhen University']),
+    ('DE', 'China', 'Beihang University', 'Beihang University|Beijing University of Aeronautics and Astronautics', []),
+    ('DE', 'China', 'Beijing Academy of Quantum Information Sciences', 'Beijing Academy of Quantum Information Sciences', []),
+    ('D', 'China', 'Beijing Aeronautical Manufacturing Technology Research Institute',
+     'Beijing Aeronautical Manufacturing Technology Research Institute', []),
+    ('D', 'China', 'Beijing Computational Science Research Center',
+     'Beijing Computational Science Research Center|Beijing Computing Science Research Center', []),
+    ('DE', 'China', 'Beijing Institute of Technology', 'Beijing Institute of Technology', []),
+    ('DE', 'China', 'Beijing University of Posts and Telecommunications',
+     'Beijing University of Posts and Telecommunications', []),
+    ('D', 'China', 'Center for High Pressure Science and Technology Advanced Research',
+     'Center for High Pressure Science and Technology Advanced Research|Beijing High Voltage Research Center', []),
+    ('D', 'China', 'Center for International Security and Strategy of Tsinghua University', 'CISS Tsinghua',
+     [_near('Center for International Security and Strategy', 'Tsinghua')]),
+    # "Changchung" in the document. The older name is not the CAS institute "... of Optics,
+    # Fine Mechanics and Physics".
+    ('D', 'China', 'Changchun University of Science and Technology', '',
+     [_ph('Changchun University of Science and Technology'),
+      r'\bChangchun Institute of Optics (and|&) Fine Mechanics\b(?!,?\s+(and|&)\s+Physics)']),
+    ('D', 'China', 'China Coast Guard Academy', 'China Coast Guard Academy', []),
+    ('DE', 'China', 'China Academy of Engineering Physics',
+     'Southwest Computing Center|Southwest Institute of Applied Electronics|Southwest Institute of Chemical Materials|'
+     'Southwest Institute of Electronic Engineering|Southwest Institute of Environmental Testing|'
+     'Southwest Institute of Explosives and Chemical Engineering|Southwest Institute of Fluid Physics|'
+     'Southwest Institute of Machining Technology|Southwest Institute of Nuclear Physics and Chemistry|'
+     'Southwest Institute of Structural Materials|Institute of Applied Physics and Computational Mathematics',
+     [r'\bChin(a|ese) Academy of Engineering Physics\b']),
+    ('DE', 'China', 'Aerospace Information Research Institute, Chinese Academy of Sciences',
+     'Aerospace Information Research Institute',
+     [_cas('Institute of Remote Sensing and Digital Earth'), _cas('Academy of Optoelectronics'),
+      _cas('Academy of Opto-Electronics'), _cas('Institute of Electronics')]),
+    ('DE', 'China', 'Institute of Computing Technology, Chinese Academy of Sciences', '',
+     [_cas('Institute of Computing Technology')]),
+    ('DE', 'China', 'Institute of Physics, Chinese Academy of Sciences', '', [_cas('Institute of Physics')]),
+    ('DE', 'China', 'National Time Service Center, Chinese Academy of Sciences', '',
+     [_cas('National Time Service Center'), _cas('Shaanxi Astronomical Observatory')]),
+    ('DE', 'China', 'Institute of Microelectronics, Chinese Academy of Sciences', '',
+     [_cas('Institute of Microelectronics')]),
+    ('DE', 'China', 'Key Laboratory for Quantum Information, Chinese Academy of Sciences', '',
+     [r'(Chinese Academy of Sciences?|\bCAS\b)[\s,]+(Key Laboratory (for|of) Quantum Information)\b',
+      r'\bKey Laboratory (for|of) Quantum Information[\s,(]+(Chinese Academy of Sciences?|\bCAS\b|University of Science and Technology of China)']),
+    ('DE', 'China', 'Shenyang Institute of Automation, Chinese Academy of Sciences', 'Shenyang Institute of Automation', []),
+    ('DE', 'China', 'Shanghai Institute of Microsystem and Information Technology, Chinese Academy of Sciences',
+     'Shanghai Institute of Microsystem and Information Technology', []),
+    ('DE', 'China', 'Center for Excellence in Quantum Information and Quantum Physics, Chinese Academy of Sciences',
+     'Center for Excellence in Quantum Information and Quantum Physics', []),
+    ('DE', 'China', 'Technology and Engineering Center for Space Utilization, Chinese Academy of Sciences',
+     'Technology and Engineering Center for Space Utilization', []),
+    ('D', 'China', 'Chongqing University', 'Chongqing University~', []),
+    ('D', 'China', 'Chongqing University of Technology', 'Chongqing University of Technology', []),
+    ('D', 'China', 'Dalian Naval Academy', 'Dalian Naval Academy', []),
+    ('D', 'China', 'Dalian University of Technology', 'Dalian University of Technology', []),
+    ('D', 'China', 'Defense S&T Key Laboratory of Antennas and Microwave Technology at Xidian University', '',
+     [_klab(r'Antennas? (and|&) Microwaves?')]),
+    ('D', 'China', 'Defense S&T Key Laboratory of Electronic Measurement Technology at North University of China', '',
+     [_klab(r'Electronic Measurement Technology')]),
+    ('D', 'China', 'Defense S&T Key Laboratory of High-Power Semiconductor Lasers at Changchun University of Science and Technology',
+     '', [_klab(r'High[\s-]+Power Semiconductor Lasers?')]),
+    ('D', 'China', 'Defense S&T Key Laboratory of Information Systems Engineering', '',
+     [_klab(r'Information Systems Engineering')]),
+    ('D', 'China', 'Defense S&T Key Laboratory of Lightweight, High-strength Structural Materials at Central South University', '',
+     [_klab(r'(Light[\s-]?weight,?\s+(and\s+)?)?High[\s-]+strength (Light[\s-]?weight )?Structural Materials')]),
+    ('D', 'China', 'Defense S&T Key Laboratory of Multi-spectral Information Processing Technology at Huazhong University of S&T',
+     '', [_klab(r'Multi[\s-]?spectral (Image )?Information Processing')]),
+    ('D', 'China', 'Defense S&T Key Laboratory of Radar Signal Processing at Xidian University',
+     'Xidian Electronic Research Institute', [_klab(r'Radar Signal Processing')]),
+    ('D', 'China', 'Fudan University', 'Fudan University~', []),
+    ('D', 'China', 'Ground Force Command College', '', [_mil('Ground Force Command College')]),
+    ('D', 'China', 'Guilin University of Electronic Technology', 'Guilin University of Electronic Technology', []),
+    # "Hangzhao" in the document
+    ('D', 'China', 'Hangzhou Dianzi University', 'Hangzhou Electronic Science and Technology University',
+     [_ph('Hangzhou Dianzi University')]),
+    ('DE', 'China', 'Harbin Engineering University', 'Harbin Engineering University', []),
+    ('DE', 'China', 'Harbin Institute of Technology', 'Harbin Institute of Technology', []),
+    ('D', 'China', 'Hefei National Laboratory for Physical Sciences at the Microscale', '',
+     [r'\bHefei National Laboratory (for|of) Physical Sciences? at (the )?Microscale\b']),
+    ('D', 'China', 'Joint Logistics Support Force Engineering University', 'Joint Logistics Support Force Engineering University', []),
+    ('DE', 'China', 'Luoyang Institute of Science and Technology', 'Luoyang Institute of Science and Technology', []),
+    ('DE', 'China', 'Nanjing Institute of Astronomical Optics and Technology',
+     'Nanjing Institute of Astronomical Optics and Technology', []),
+    ('DE', 'China', 'Nanjing University of Aeronautics and Astronautics', 'Nanjing University of Aeronautics and Astronautics', []),
+    ('DE', 'China', 'Nanjing University of Science and Technology', 'Nanjing University of Science and Technology', []),
+    # Not the United States, Taiwan, Pakistan or Malaysia university of the same name
+    ('D', 'China', 'National Defense University (China)', '', [_near('National Defense University', _PRC, 20)]),
+    ('DE', 'China', 'National University of Defense Technology',
+     'National University of Defense Technology|Central South CAD Center|Hunan Guofang Keji University', []),
+    ('D', 'China', 'Naval Aviation University', '', [_mil('Naval Aviation University')]),
+    ('D', 'China', 'Naval Command College', '', [_mil('Naval Command College')]),
+    ('D', 'China', 'Naval Medical University', '', [_mil('Naval Medical University')]),
+    ('D', 'China', 'Naval Non-Commissioned Officer School', '', [_mil('Naval Non-Commissioned Officer School')]),
+    ('D', 'China', 'Naval Submarine Academy', '', [_mil('Naval Submarine Academy')]),
+    ('D', 'China', 'Naval University of Engineering', '', [_mil('Naval University of Engineering')]),
+    ('D', 'China', 'North University of China', 'North University of China|Zhongbei University', []),
+    # "Polytechnic" is also an unrelated school in Fremont, California (see usual-suspects)
+    ('DE', 'China', 'Northwestern Polytechnical University',
+     'Northwestern Polytechnical University|Northwest Polytechnical University|Northwest Polytechnic University',
+     [_near('Northwestern Polytechnic University', _PRC + r'|\bShaanxi\b')]),
+    ('D', 'China', 'Ocean University of China', 'Ocean University of China', []),
+    ('D', 'China', 'Rocket Force Command College', 'Rocket Force Command College', []),
+    ('D', 'China', 'Rocket Force Engineering University', 'Rocket Force Engineering University', []),
+    ('D', 'China', 'Rocket Force Non-Commissioned Officer School', 'Rocket Force Non-Commissioned Officer School', []),
+    ('D', 'China', 'Shandong University', 'Shandong University~', []),
+    ('D', 'China', 'Shanghai Jiao Tong University', '', [r'\bShanghai Jiao\s?Tong University\b']),
+    ('D', 'China', 'Shenyang Aerospace University',
+     'Shenyang Aerospace University|Shenyang Institute of Aeronautical Engineering', []),
+    ('D', 'China', 'Shenyang Ligong University', 'Shenyang Ligong University', []),
+    ('DE', 'China', 'Sichuan University', 'Sichuan University~', []),
+    ('D', 'China', 'Space Engineering University', 'Strategic Support Force Space Engineering University',
+     [_mil('Space Engineering University'), r'\bAerospace Engineering University of the People\'?s Liberation Army']),
+    ('D', 'China', 'Strategic Support Force Information Engineering University',
+     'Strategic Support Force Information Engineering University|Zhengzhou Information Science and Technology Institute', []),
+    ('D', 'China', 'Sun Yat-sen University', '', [r'(?<!National )\b(Sun Yat[\s-]?sen|Zhongshan) University\b']),
+    ('DE', 'China', 'Tianjin University', 'Tianjin University~', []),
+    ('DE', 'China', 'University of Electronic Science and Technology of China',
+     'University of Electronic Science and Technology of China', []),
+    ('D', 'China', 'University of International Relations', '', [_mil('University of International Relations')]),
+    ('DE', 'China', 'University of Science and Technology of China', 'University of Science and Technology of China', []),
+    # "Jiatong" in the document; not Xi'an Jiaotong-Liverpool University
+    ('D', 'China', "Xi'an Jiaotong University", '', [r"\bXi'?\s?an Jiao\s?tong University\b(?!\s?-?\s?Liverpool)"]),
+    ('D', 'China', "Xi'an Technological University", '', [r"\bXi'?\s?an Technological University\b"]),
+    ('D', 'China', 'Xidian University', 'Xidian University', [r"\bXi'?\s?an Electronic Science (and|&) Technology University\b"]),
+    ('E', 'China', 'Beijing Academy of Artificial Intelligence',
+     'Beijing Academy of Artificial Intelligence|Beijing Zhiyuan Artificial Intelligence Research Institute', []),
+    ('E', 'China', 'Changchun Institute of Optics, Fine Mechanics and Physics', '',
+     [r'\bChangchun Institute of Optics,? (and )?Fine Mechanics,? (and|&) Physics\b']),
+    ('E', 'China', 'Jinan Institute of Quantum Technology', 'Jinan Institute of Quantum Technology', []),
+    ('E', 'China', 'Nanjing Fiberglass Research and Design Institute', 'Nanjing Fiberglass Research and Design Institute', []),
+    ('E', 'China', 'Ningbo Institute of Materials Technology and Engineering',
+     'Ningbo Institute of Materials Technology and Engineering', []),
+    ('E', 'China', 'Northwest Institute of Nuclear Technology', 'Northwest Institute of Nuclear Technology', []),
+    ('E', 'China', 'Peac Institute of Multiscale Science',
+     'Peac Institute of Multiscale Science|Peak Multiscale Science Institute', []),
+    ('E', 'China', 'Shanghai Institute of Optics and Fine Mechanics', 'Shanghai Institute of Optics and Fine Mechanics', []),
+    ('E', 'China', 'Shenzhen Institute of Quantum Science and Engineering', '',
+     [r'\bShenzhen Institute (of|for) Quantum Science (and|&) Engineering\b']),
+    ('E', 'China', 'Wuxi Institute of Advanced Technology', 'Wuxi Institute of Advanced Technology', []),
+    ('E', 'China', 'Wuxi Jiangnan Institute of Computing Technology', 'Jiangnan Institute of Computing Technology', []),
+    ('E', 'China', 'Xinjiang Police College', 'Xinjiang Police College', []),
+    # Iran
+    ('D', 'Iran', 'Amirkabir University of Technology', 'Amirkabir University of Technology', []),
+    ('D', 'Iran', 'Baqiyatallah University of Medical Sciences',
+     'Baqiyatallah University of Medical Sciences|Baghyatollah Medical Sciences University',
+     [r"\bBaqiyat[ao]?ll?ah( \(?a\.?s\.?\)?)? (Medical Sciences? University|University)"]),
+    ('D', 'Iran', 'Imam Baqir University', 'Imam Baqir University', []),
+    ('D', 'Iran', 'Imam Hussein University',
+     'Imam Hussein University|Imam Hossein University|Imam Hossein Comprehensive University|Imam Hussein Military University', []),
+    ('D', 'Iran', 'Malek Ashtar University',
+     'Malek Ashtar University|Malik Ashtar University of Technology|Malek Ashtar Technical University|'
+     'Malek Ashtar Aviation University Complex', [_ph('Malek-Ashtar University')]),
+    # Not Imam Khomeini International University or Imam Khomeini Hospital
+    ('D', 'Iran', 'Naval University of Imam Khomeini',
+     'Naval University of Imam Khomeini|Imam Khomeini Maritime University|Imam Khomeini Naval Academy|'
+     'Imam Khomeini Naval University of Noshahr|Imam Khomeini University of Marine Sciences and Technologies', []),
+    ('D', 'Iran', 'Shahid Sattari Air Force University',
+     'Shahid Sattari Air Force University|Shahid Sattari University of Aeronautical Engineering|Shahid Sattari Air Academy|'
+     'Shahid Sattari University of Aeronautical Sciences and Technologies', []),
+    ('D', 'Iran', 'Sharif University of Technology', 'Sharif University of Technology|Sharif Technical University', []),
+    ('D', 'Iran', 'Supreme National Defense University', 'Supreme National Defense University|'
+     'University and Higher Research Institute for National Defense and Strategic Research', []),
+    # Russia
+    # Not Astrakhan State Medical / Technical University
+    ('D', 'Russia', 'Astrakhan State University', 'Astrakhan State University~', []),
+    ('D', 'Russia', 'Bauman Moscow State Technical University', 'Bauman Moscow State Technical University', []),
+    ('DE', 'Russia', 'Boreskov Institute of Catalysis', 'Boreskov Institute of Catalysis', []),
+    ('D', 'Russia', 'MIREA - Russian Technological University', 'Russian Technological University', [r'\bMIREA\b']),
+    ('DE', 'Russia', 'Zhirmunsky National Scientific Center of Marine Biology, Far Eastern Branch, Russian Academy of Sciences', '',
+     [r'\b(Zhirmunsk\w+|Shirmunsk\w+)[^;]{0,50}Marine Biology',
+      _near('National Scientific Center of Marine Biology', r'Far East|Vladivostok|\bFEB\b|' + _RU)]),
+    # Not the Pacific, Polish, Belarusian or Uzbek institutes of bioorganic chemistry
+    ('DE', 'Russia', 'Shemyakin-Ovchinnikov Institute of Bioorganic Chemistry, Russian Academy of Sciences', '',
+     [r'\bShemyakin\b[^;]{0,40}Bioorganic Chemistry|\bBioorganic Chemistry[^;]{0,60}\bShemyakin\b|\bIBCh RAS\b']),
+    ('DE', 'Russia', 'Pushchino Scientific Center for Biological Research, Russian Academy of Sciences', '',
+     [r'\bPushchino Scientific Cent(er|re) (for|of) Biolog']),
+    # Not the Institute of Molecular and Cell Biology in Singapore
+    ('DE', 'Russia', 'Institute of Molecular and Cellular Biology, Siberian Branch, Russian Academy of Sciences', '',
+     [_near('Institute of Molecular and Cell Biology|Institute of Molecular and Cellular Biology', _SIB)]),
+    ('DE', 'Russia', 'Valiev Institute of Physics and Technology, Russian Academy of Sciences', '',
+     [r'(?-i:\bFTIAN\b)|\bK\.?\s?A\.?\s?Valiev\b[^;]{0,40}(Institute|\bRAS\b|\bIPT\b)|\bValiev Institute of Physics (and|&) Technology']),
+    ('D', 'Russia', 'Research and Production Complex Technology Center (SMC Technological Centre)', '',
+     [r'\bSMC\W{0,3}Technological Cent(re|er)\b|\bScientific[\s-]Manufacturing Complex\W{0,3}Technological Cent(re|er)\b|\bNPK Technological Cent(re|er)\b']),
+    ('DE', 'Russia', 'Scientific Research Institute for System Analysis, Russian Academy of Sciences', '',
+     [_near('Scientific Research Institute for System Analysis|Scientific Research Institute of System Analysis', _RU),
+      r'\bNIISI RAN\b|\bSRISA RAS\b']),
+    ('DE', 'Russia', 'All-Russian Research Institute of Physical, Technical and Radio Engineering Measurements (VNIIFTRI)', '',
+     [r'\bVNIIFTRI\b|\bInstitute (of|for) Physical,?[\s-]*(and\s+)?Technical,? (and|&) Radio[\s-]*(Engineering|technical) Measurements']),
+    ('DE', 'Russia', 'Central Scientific Research Institute of Chemistry and Mechanics (TsNIIKhM)', '',
+     [r'\b(CNIIHM|TSNIIKHM|CNIIXM)\b|\bCentral (Scientific[\s-])?Research Institute (of|for) Chemistry (and|&) Mechanics\b']),
+    # Not the Czech institute of the same name in Prague
+    ('D', 'Russia', 'Institute of Radio-Engineering and Electronics', '',
+     [_near('Institute of Radio-Engineering and Electronics|Institute of Radioengineering and Electronics',
+            _RU + r"|Kotel'?nikov|Fryazino|Saratov|Ulyanovsk")]),
+    # Not the institutes in Tokyo, Sofia, Riga or Vienna
+    ('DE', 'Russia', 'Institute of Solid State Physics, Russian Academy of Sciences', 'Osipyan Institute of Solid State Physics',
+     [_near('Institute of Solid State Physics', _RU + r'|Chernogolovka')]),
+    # Not Kazan National Research Technological University
+    ('D', 'Russia', 'Kazan National Research Technical University named after A.N. Tupolev-KAI',
+     'Kazan National Research Technical University|Kazan National Technical Research University|Kazan Aviation Institute', []),
+    ('DE', 'Russia', 'Keldysh Institute of Applied Mathematics', 'Keldysh Institute of Applied Mathematics',
+     [r'\bInstitute of Applied Mathematics[^;]{0,25}Keldysh']),
+    ('D', 'Russia', 'Kuznetsov Naval Academy', 'Kuznetsov Naval Academy', []),
+    ('D', 'Russia', 'Lobachevsky State University of Nizhny Novgorod', 'Lobachevsky State University|'
+     'National Research State University of Nizhny Novgorod|Nizhny Novgorod National Research State University',
+     [r'\bLobachevsk(y|ii|iy|i) (University|(National )?Research State University)']),
+    ('DE', 'Russia', 'Moscow Aviation Institute', 'Moscow Aviation Institute', []),
+    ('D', 'Russia', 'National Research University Higher School of Economics',
+     'National Research University Higher School of Economics|Moscow\'s Higher School of Economics',
+     [_near('Higher School of Economics', _RU + r'|(St\.?|Saint)[\s-]Petersburg|Nizhny Novgorod|\bPerm\b|National Research University')]),
+    ('DE', 'Russia', 'Moscow Institute of Physics and Technology', 'Moscow Institute of Physics and Technology', []),
+    # Not Moscow State University of Medicine and Dentistry, of Civil Engineering, ...
+    ('D', 'Russia', 'Lomonosov Moscow State University', 'Moscow State University~', []),
+    ('DE', 'Russia', 'National Research Centre Kurchatov Institute', '', [r'\bKurchatov(sky|skiy)? Institute\b']),
+    ('DE', 'Russia', 'Baranov Central Institute of Aviation Motor Development', '',
+     [r'\bCentral Institute (of|for) Aviation Motors?\b']),
+    ('DE', 'Russia', 'Lebedev Physical Institute, Russian Academy of Sciences', 'Lebedev Physical Institute|Lebedev Institute of Physics',
+     [r'\bLebedev Physics Institute\b|\bPhysical Institute[^;]{0,25}Lebedev\b|\bInstitute of Physics Named After P\.?\s?N\.? Lebedev\b']),
+    ('DE', 'Russia', 'Rzhanov Institute of Semiconductor Physics, Siberian Branch, Russian Academy of Sciences',
+     'Rzhanov Institute of Semiconductor Physics',
+     [r'\bInstitute of Semiconductor Physics[^;]{0,20}Rzhanov', _near('Institute of Semiconductor Physics', _SIB)]),
+    ('DE', 'Russia', 'Chaplygin Siberian Scientific Research Institute of Aviation', '',
+     [r'\bSiberian (Scientific[\s-])?(Aeronautical )?Research Institute [Oo]f Aviation\b|\bSibNIA\b']),
+    ('DE', 'Russia', 'Skolkovo Institute of Science and Technology', 'Skolkovo Institute of Science and Technology', [r'\bSkoltech\b']),
+    ('D', 'Russia', 'Concern MPO - Gidropribor', '', [r'\bGidropribor\b']),
+    ('D', 'Russia', 'GosNIIMash (Bakhirev State Research Institute of Mechanical Engineering)', '',
+     [r'\bGosNIIMash\b', _near('State Research Institute of Mechanical Engineering', r'Bakhirev|Dzerzhinsk')]),
+    ('D', 'Russia', 'Tomsk Polytechnic University', 'Tomsk Polytechnic University', []),
+    ('D', 'Russia', 'Ural Federal University', 'Ural Federal University', [r'(?-i:\bUrFU\b)']),
+    ('E', 'Russia', '33rd Scientific Research and Testing Institute', '33rd Scientific Research and Testing Institute', []),
+    ('E', 'Russia', '46th TSNII Central Scientific Research Institute', '', [r'\b46th (TSNII )?Central (Scientific )?Research Institute\b']),
+    ('E', 'Russia', '48th Central Scientific Research Institute', '48th Central Scientific Research Institute',
+     [_ph('48th Central Research Institute')]),
+    ('E', 'Russia', 'Kharkevich Institute for Information Transmission Problems, Russian Academy of Sciences',
+     'Institute for Information Transmission Problems', []),
+    ('E', 'Russia', 'Aleksandrov Scientific Research Technological Institute (NITI)',
+     'Aleksandrov Scientific Research Technological Institute', []),
+    ('E', 'Russia', 'All-Russian Research Institute for Optical and Physical Measurements (VNIIOFI)',
+     'All-Russian Research Institute for Optical and Physical Measurements|'
+     'Scientific Research Institute of Optical Physical Measurements', [r'\bVNIIOFI\b']),
+    ('E', 'Russia', 'All-Russian Scientific Research Institute of Technical Physics (VNIITF)',
+     'All-Russian Scientific Research Institute of Technical Physics', [r'\bVNIITF\b', _ph('All-Russian Research Institute of Technical Physics')]),
+    ('E', 'Russia', 'All-Russian Scientific Research Institute of Experimental Physics (VNIIEF)',
+     'All-Russian Scientific Research Institute of Experimental Physics|All-Russian Research Institute of Experimental Physics',
+     [r'\bVNIIEF\b']),
+    ('E', 'Russia', 'Central Aerohydrodynamic Institute (TsAGI)', 'Central Aerohydrodynamic Institute|Central Aerohydrodynamics Institute',
+     [r'\bTsAGI\b']),
+    ('E', 'Russia', 'State Scientific Research and Testing Institute of Military Medicine',
+     'State Scientific Research and Testing Institute of Military Medicine|State Institute for Experimental Military Medicine|'
+     'State Research Experimental Institute of Military Medicine', []),
+    ('E', 'Russia', 'Scientific Research Institute Specialized Security Computing Devices and Automation',
+     'Scientific Research Institute Specialized Security Computing Devices and Automation', [r'\bSpecvuzavtomatika\b']),
+    ('E', 'Russia', 'National Research Center Institute named after N.E. Zhukovsky', 'Zhukovsky National Research Institute',
+     [r'\bNational Research Cent(er|re) \W?(Zhukovsky Institute|Institute n\.a\. N\.E\. Zhukovsky)']),
+    ('E', 'Russia', 'Institute of Cell Biophysics, Russian Academy of Sciences', '',
+     [_near('Institute of Cell Biophysics', _RU + '|Pushchino')]),
+    # Not the Institute of High Energy Physics of the Chinese Academy of Sciences
+    ('E', 'Russia', 'Institute of High Energy Physics, Protvino', '',
+     [_near('Institute of High Energy Physics|Institute for High Energy Physics', _RU + '|Protvino|Kurchatov')]),
+    ('E', 'Russia', 'Institute of Marine Technology Problems, Far Eastern Branch, Russian Academy of Sciences',
+     'Institute of Marine Technology Problems', []),
+    ('E', 'Russia', 'Institute of Theoretical and Experimental Physics', '',
+     [r'\bInstitute (of|for) Theoretical (and|&) Experimental Physics\b']),
+    ('E', 'Russia', 'Institute of High-Current Electronics, Siberian Branch, Russian Academy of Sciences',
+     'Institute of High-Current Electronics', []),
+    ('E', 'Russia', 'Special Research Bureau for Automation of Marine Researches, Far East Branch, Russian Academy of Sciences',
+     'Special Research Bureau for Automation of Marine Researches', []),
+    ('E', 'Russia', 'Ekran Scientific Research Institute', 'Ekran Scientific Research Institute', []),
+    ('E', 'Russia', 'Central Research Institute of Structural Materials Prometey', '',
+     [r'\bCentral Research Institute of Structural Materials\W+(Prometey|Prometheus)\b|\bCRISM\W+Prometey\b']),
+    ('E', 'Russia', 'Dukhov Automatics Research Institute (VNIIA)', 'Dukhov Automatics Research Institute',
+     [r'\bDukhov (All-Russia\w* )?(Scientific )?Research Institute of Automatics\b']),
+    ('E', 'Russia', 'Rostov-On-Don Research Institute of Radio Communications', 'Rostov-On-Don Research Institute of Radio Communications|'
+     'Rostov-On-Don Scientific Research Institute of Radio Communications', []),
+    ('E', 'Russia', 'State Scientific-Research Institute for Aviation Systems (GosNIIAS)', '',
+     [r'\bGosNIIAS\b|\bState (Scientific[\s-])?Research Institute (for|of) Aviation Systems\b']),
+    ('E', 'Russia', 'Nizhegorodsky Scientific Research Institute of Radiotechnics (NNIIRT)',
+     'Nizhegorodsky Scientific Research Institute of Radiotechnics', [r'\bNNIIRT\b']),
+    ('E', 'Russia', 'Mitishinskiy Scientific Research Institute of Radio Measuring Instruments',
+     'Mitishinskiy Scientific Research Institute of Radio Measuring Instruments|Mytishchi Research Institute for RF Measurement Instruments',
+     [r'\bMNIIRIP\b']),
+    ('E', 'Russia', 'Shirshov Institute of Oceanology, Russian Academy of Sciences', 'Shirshov Institute of Oceanology', []),
+    ('E', 'Russia', 'Radio Technical Institute named after A. L. Mints', 'Mints Radiotechnical Institute|Mints Radio-Technical Institute',
+     [r'\bRadio Technical Institute named after (Academician )?A\.?\s?L\.? Mints\b']),
+    ('E', 'Russia', 'Russian Institute of Radio Navigation and Time', '', [r'\bRussian Institute of Radio\s?navigation (and|&) Time\b']),
+    ('E', 'Russia', 'Scientific-Research Institute of Radio-Components', '', [_near('Scientific-Research Institute of Radio-Components', _RU)]),
+    ('E', 'Russia', 'Scientific Research Institute NII Submikron', '', [r'\b(Scientific )?Research Institute (NII )?Submikron\b|\bNII Submikron\b']),
+    ('E', 'Russia', 'Scientific Research Institute of Applied Acoustics', '',
+     [_near('Scientific Research Institute of Applied Acoustics', _RU + '|Dubna')]),
+    ('E', 'Russia', 'Scientific Research Institute of Applied Chemistry', '',
+     [_near('Scientific Research Institute of Applied Chemistry', _RU + '|Sergiev Posad')]),
+    ('E', 'Russia', 'State Scientific Research Institute of Organic Chemistry and Technology (GosNIIOKhT)',
+     'State Scientific Research Institute of Organic Chemistry and Technology', [r'\bGosNIIOKhT\b',
+      _ph('State Research Institute of Organic Chemistry and Technology')]),
+    ('E', 'Russia', 'Ural Scientific Research Institute for Composite Materials', 'Ural Scientific Research Institute for Composite Materials', []),
+    ('E', 'Russia', 'Trapeznikov Institute of Control Sciences, Russian Academy of Sciences', 'Trapeznikov Institute of Control Sciences', []),
+    ('E', 'Russia', 'Voronezh Scientific Research Institute Vega', '', [r'\bVoronezh (Scientific )?Research Institute \W?Vega\b']),
+    # Pakistan, Syria
+    ('E', 'Pakistan', 'Pakistan Institute for Nuclear Science and Technology (PINSTECH)', '',
+     [r'\bPakistan Institute (of|for) Nuclear Science (and|&) Technology\b|\bPINSTECH\b']),
+    ('E', 'Pakistan', 'National Institute of Lasers and Optronics (NILOP)', 'National Institute of Lasers and Optronics', []),
+    ('E', 'Pakistan', 'United Institute of Technical Professional Education', 'United Institute of Technical Professional Education', []),
+    ('E', 'Syria', 'Higher Institute of Applied Science and Technology (HIAST)', '',
+     [r'\bHIAST\b', _near('Higher Institute of Applied Science and Technology|Higher Institute for Applied Sciences and Technology',
+                          r'Syria|Damascus|Aleppo')]),
+]
+for _code, _flag in ((DESIGNATED, 'D'), (ENTITY_LIST, 'E')):
+    for _lists, _country, _name, _names, _rx in INSTITUTIONS:
+        if _flag in _lists:
+            _add(_code, _country, None, _name, '|'.join([_ph(x) for x in _names.split('|') if x] + _rx))
 
 
 # ---- funding-flags --------------------------------------------------------------
@@ -310,6 +731,18 @@ FUND = [
     ('Yongjiang Talent Program', r'Yongjiang'),
 ]
 FUND = [(n, re.compile(r, re.I)) for n, r in FUND]
+
+# Table 2 of the FY2025 Section 1286 list (source and date at INSTITUTIONS): all six programs
+# it names; none was in FUND. Kept apart because FUND is held equal to the original script.
+# The Ten Thousand Talents program is a different one, and the document does not name it.
+FUND_1286 = [(n, re.compile(r, re.I)) for n, r in (
+    ('Changjiang Scholar Distinguished Professorship', r'\bChang\s?jiang Scholar'),
+    ('Hundred Talents Plan', r'\b(Hundred|100)[\s-]+Talents?\b'),
+    ('Pearl River Talent Program', r'\bPearl River Talents?\b'),
+    ('Project 5-100', r'\b(Project|Programme?|Initiative)\W{0,3}(Top\W?)?5-100\b|\b5-100\W{0,3}(Russian Academic |Excellence )*(Project|Program|Initiative)'),
+    ('River Talents Plan', r'(?<!Pearl )(?<!Yangtze )\bRiver Talents? (Plan|Program)'),
+    ('Thousand Talents Plan', r'(?<!\bTen )(?<!\bTen-)\b(Thousand|1000)[\s-]+((Youth|Young)\s+)?Talents?\b'),
+)]
 
 
 # ---- country-of-concern ---------------------------------------------------------
@@ -423,7 +856,7 @@ def name_key(first, last):
 
 
 def _hit(list_code, a, clauses, rx, req, excl):
-    if list_code == USUAL:
+    if list_code != HOUSE:
         return any(rx.search(c) and (req is None or req.search(c)) and (excl is None or not excl.search(c))
                    for c in clauses)
     return bool(rx.search(a) and (req is None or req.search(a)) and (excl is None or not excl.search(a)))
@@ -467,5 +900,5 @@ def match_funder(agency, grant_id=None):
     """Program names flagged by one grant. Agency text for every program; the grant id as
     well for the China Scholarship Council only, as in the original screen."""
     agency, grant_id = norm(agency), norm(grant_id)
-    return [name for name, rx in FUND
+    return [name for name, rx in FUND + FUND_1286
             if rx.search(agency) or (name.startswith('China Scholarship') and rx.search(grant_id))]

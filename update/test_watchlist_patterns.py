@@ -253,6 +253,174 @@ def test_usual_suspects_have_no_list_number_and_one_hit_per_entity():
         "Academy of Military Medical Sciences", "PLA medical universities", "PLA hospitals"}
 
 
+# ---- section-1286-designated, bis-entity-list-academic ----------------------------------
+def both_lists(aff):
+    return hits(aff, wp.DESIGNATED), hits(aff, wp.ENTITY_LIST)
+
+
+def test_institution_table_shape():
+    flags = [x[0] for x in wp.INSTITUTIONS]
+    # 130 table rows: 129 entities and 10 named Chinese Academy of Sciences affiliates
+    assert sum("D" in f for f in flags) == 139 and sum("E" in f for f in flags) == 100
+    assert flags.count("DE") == 48 and set(flags) == {"D", "E", "DE"}
+    names = [x[2] for x in wp.INSTITUTIONS]
+    assert len(set(names)) == len(names)
+    assert {x[1] for x in wp.INSTITUTIONS} == {"China", "Iran", "Russia", "Pakistan", "Syria"}
+    for _, _, name, listed, rx in wp.INSTITUTIONS:
+        assert len(name) <= 160 and len(name.split()) >= 2, name          # column width; never a fragment
+        assert listed or rx, name
+        assert all(len(x.split()) >= 2 for x in listed.split("|") if x), name
+    assert len(wp.DESIGNATED) <= 40 and len(wp.ENTITY_LIST) <= 40
+
+
+@pytest.mark.parametrize("flag, country, entity, listed, rx", wp.INSTITUTIONS, ids=lambda v: str(v)[:40])
+def test_every_listed_name_matches_its_entity(flag, country, entity, listed, rx):
+    for name in filter(None, listed.split("|")):
+        aff = f"Department of Physics, {name.rstrip('~')}, {country}"
+        for code, f in ((wp.DESIGNATED, "D"), (wp.ENTITY_LIST, "E")):
+            assert (entity in hits(aff, code)) is (f in flag), (name, code)
+
+
+@pytest.mark.parametrize("aff, entity", [
+    ("College of Marine Life Sciences, Ocean University of China, Qingdao", "Ocean University of China"),
+    ("Xijing Hospital, Air Force Medical University, Xi'an, China", "Air Force Medical University"),
+    ("Xinqiao Hospital, Army Medical University, Chongqing 400037", "Army Medical University"),
+    ("Changhai Hospital, Naval Medical University, Shanghai", "Naval Medical University"),
+    ("National Defense University, Beijing 100091", "National Defense University (China)"),
+    ("Chinese National Defence University", "National Defense University (China)"),
+    ("Zhongshan Hospital, Fudan University, Shanghai, China", "Fudan University"),
+    ("Chongqing University Cancer Hospital, Chongqing", "Chongqing University"),
+    ("Sun Yat-sen University Cancer Center, Guangzhou", "Sun Yat-sen University"),
+    ("Xi’an Jiaotong University, Xi’an", "Xi'an Jiaotong University"),
+    ("Changchun University of Science and Technology, Changchun", "Changchun University of Science and Technology"),
+    ("Hangzhou Dianzi University", "Hangzhou Dianzi University"),
+    ("National Key Laboratory of Radar Signal Processing, Xi'an",
+     "Defense S&T Key Laboratory of Radar Signal Processing at Xidian University"),
+    ("Baqiyatallah University of Medical Sciences, Tehran, Iran", "Baqiyatallah University of Medical Sciences"),
+    ("Baqiyatallah (a.s.) University of Medical Sciences, Tehran", "Baqiyatallah University of Medical Sciences"),
+    ("Malek-Ashtar University of Technology, Tehran", "Malek Ashtar University"),
+    ("Imam Hossein University, Tehran, Iran", "Imam Hussein University"),
+    ("Sharif University of Technology, Tehran", "Sharif University of Technology"),
+    ("Faculty of Biology, M.V. Lomonosov Moscow State University, Moscow", "Lomonosov Moscow State University"),
+    ("Lobachevsky University, Nizhny Novgorod", "Lobachevsky State University of Nizhny Novgorod"),
+    ("HSE, National Research University Higher School of Economics",
+     "National Research University Higher School of Economics"),
+    ("Kotel’nikov Institute of Radio Engineering and Electronics, Moscow", "Institute of Radio-Engineering and Electronics"),
+    ("Skoltech, Moscow", "Skolkovo Institute of Science and Technology"),
+])
+def test_designated_positive(aff, entity):
+    assert entity in hits(aff, wp.DESIGNATED)
+
+
+@pytest.mark.parametrize("aff, entity", [
+    ("Institute of Physics, Chinese Academy of Sciences, Beijing", "Institute of Physics, Chinese Academy of Sciences"),
+    ("Institute of Computing Technology, CAS, Beijing", "Institute of Computing Technology, Chinese Academy of Sciences"),
+    ("Shemyakin & Ovchinnikov Institute of Bioorganic Chemistry, Moscow",
+     "Shemyakin-Ovchinnikov Institute of Bioorganic Chemistry, Russian Academy of Sciences"),
+    ("Institute of Molecular and Cellular Biology SB RAS, Novosibirsk",
+     "Institute of Molecular and Cellular Biology, Siberian Branch, Russian Academy of Sciences"),
+    ("Institute of Solid State Physics RAS, Chernogolovka", "Institute of Solid State Physics, Russian Academy of Sciences"),
+    ("National Research Center \"Kurchatov Institute\", Moscow", "National Research Centre Kurchatov Institute"),
+    ("Beihang University, Beijing", "Beihang University"),
+    ("West China Hospital, Sichuan University, Chengdu", "Sichuan University"),
+])
+def test_on_both_official_lists(aff, entity):
+    d, e = both_lists(aff)
+    assert entity in d and entity in e
+
+
+@pytest.mark.parametrize("aff, entity", [
+    ("Beijing Academy of Artificial Intelligence, Beijing, China", "Beijing Academy of Artificial Intelligence"),
+    ("Shanghai Institute of Optics & Fine Mechanics, Shanghai", "Shanghai Institute of Optics and Fine Mechanics"),
+    ("Changchun Institute of Optics, Fine Mechanics and Physics, Changchun",
+     "Changchun Institute of Optics, Fine Mechanics and Physics"),
+    ("Ningbo Institute of Materials Technology & Engineering, Ningbo",
+     "Ningbo Institute of Materials Technology and Engineering"),
+    ("Institute for Information Transmission Problems, Moscow",
+     "Kharkevich Institute for Information Transmission Problems, Russian Academy of Sciences"),
+    ("Institute of Cell Biophysics, Pushchino", "Institute of Cell Biophysics, Russian Academy of Sciences"),
+    ("NRC Kurchatov Institute, Institute for High Energy Physics, Protvino, Russia", "Institute of High Energy Physics, Protvino"),
+    ("Scientific Research Institute of Applied Acoustics, Dubna", "Scientific Research Institute of Applied Acoustics"),
+    ("Scientific Research Institute of Applied Chemistry, Sergiev Posad", "Scientific Research Institute of Applied Chemistry"),
+    ("Scientific-Research Institute of Radio-Components, Moscow", "Scientific-Research Institute of Radio-Components"),
+    ("PINSTECH, Nilore, Islamabad, Pakistan", "Pakistan Institute for Nuclear Science and Technology (PINSTECH)"),
+    ("HIAST, Damascus, Syria", "Higher Institute of Applied Science and Technology (HIAST)"),
+])
+def test_entity_list_only(aff, entity):
+    d, e = both_lists(aff)
+    assert entity in e and entity not in d
+
+
+@pytest.mark.parametrize("aff", [
+    # similarly named institutions
+    "Shanghai Ocean University, Shanghai, China", "Guangdong Ocean University, Zhanjiang, China", "Ocean University",
+    "National Taiwan Ocean University, Keelung, Taiwan", "Shandong First Medical University, Jinan, China",
+    "Shandong University of Traditional Chinese Medicine, Jinan", "Tianjin University of Science and Technology, Tianjin",
+    "Tianjin Medical University, Tianjin, China", "Chongqing Medical University, Chongqing, China",
+    "Chongqing University of Posts and Telecommunications, Chongqing", "Sichuan University of Science and Engineering, Zigong",
+    "Xi'an University of Technology, Xi'an, China", "Xi'an Jiaotong-Liverpool University, Suzhou, China",
+    "Xi'an University of Science and Technology, Xi'an", "Luoyang Institute of Technology, Luoyang, China",
+    "Shenyang Institute of Technology, Shenyang", "National Sun Yat-sen University, Kaohsiung, Taiwan",
+    "Chung Shan Medical University, Taichung, Taiwan", "Nanjing University of Information Science and Technology, Nanjing",
+    "Hong Kong University of Science and Technology, Hong Kong, China", "Wuhan University of Technology, Wuhan, China",
+    "Nanjing University of Posts and Telecommunications, Nanjing", "North China University of Technology, Beijing",
+    "Northwestern Polytechnic University, Fremont, CA, USA", "Northwest University, Xi'an, China",
+    "Peking University, Beijing, China", "Southwest Institute of Physics, Chengdu, China",
+    # defence schools elsewhere
+    "National Defense University, Washington, DC, USA", "National Defense University, Islamabad, Pakistan",
+    "National Defense University, Taoyuan, Taiwan, Republic of China", "National Defense Medical Center, Taipei, Taiwan",
+    "Army Medical University", "Army Medical College, Rawalpindi, Pakistan", "Army University, Fort Leavenworth, KS, USA",
+    "Naval Command College, Naval War College, Newport, RI, USA", "Naval Medical Center, San Diego, CA, USA",
+    "Army Aviation Academy, Fort Rucker, AL, USA", "U.S. Coast Guard Academy, New London, CT, USA",
+    "United States Air Force Academy, CO, USA", "Space Engineering University",
+    # the Chinese Academy of Sciences and its unlisted institutes
+    "Chinese Academy of Sciences, Beijing, China", "Institute of Zoology, Chinese Academy of Sciences, Beijing",
+    "Technical Institute of Physics and Chemistry, Chinese Academy of Sciences, Beijing",
+    "Wuhan Institute of Physics and Mathematics, Chinese Academy of Sciences, Wuhan",
+    "Institute of High Energy Physics, Chinese Academy of Sciences, Beijing",
+    "Institute of Theoretical Physics, Chinese Academy of Sciences, Beijing",
+    "Institute of Physics, University of Amsterdam, The Netherlands", "Institute of Physics, Czech Academy of Sciences, Prague",
+    "Institute of Microelectronics, Tsinghua University, Beijing", "Institute of Automation, Chinese Academy of Sciences, Beijing",
+    "Chinese Academy of Engineering, Beijing", "Chinese Academy of Medical Sciences, Beijing",
+    # Iran
+    "Imam Khomeini International University, Qazvin, Iran", "Imam Khomeini Hospital, Tehran, Iran",
+    "Imam Hossein Hospital, Shahid Beheshti University of Medical Sciences, Tehran, Iran",
+    "Tehran University of Medical Sciences, Tehran, Iran", "Baqiyatallah Hospital, Tehran", "Sharif Medical City, Lahore, Pakistan",
+    # Russia and the namesakes of its generic institute names
+    "Moscow State University of Medicine and Dentistry, Moscow, Russia", "Moscow State Medical University, Moscow, Russia",
+    "Astrakhan State Medical University, Astrakhan, Russia", "Tomsk State University, Tomsk, Russia",
+    "Kazan National Research Technological University, Kazan, Russia", "Kazan Federal University, Kazan, Russia",
+    "Keldysh Research Center, Moscow, Russia", "Ural State Medical University, Yekaterinburg, Russia",
+    "Institute of Bioorganic Chemistry, Polish Academy of Sciences, Poznan, Poland",
+    "Pacific Institute of Bioorganic Chemistry, Vladivostok, Russia",
+    "Institute of Molecular and Cell Biology, A*STAR, Singapore",
+    "Institute of Solid State Physics, University of Tokyo, Kashiwa, Japan",
+    "Institute of Solid State Physics, Bulgarian Academy of Sciences, Sofia, Bulgaria",
+    "Institute of Radio Engineering and Electronics, Czech Academy of Sciences, Prague",
+    "Athens Higher School of Economics, Athens, Greece", "Lebedev Research Institute of Synthetic Rubber, St. Petersburg",
+    "International Institute for Applied Systems Analysis, Laxenburg, Austria",
+    "Department of Physics, R.Z. Valiev, Ufa, Russia", "Moscow, Idaho, USA",
+    # companies on the Entity List are out of scope
+    "BGI Genomics Co., Ltd., Shenzhen, China", "CETC 55th Research Institute, Nanjing, China",
+    "Huawei Technologies Co., Ltd., Shenzhen, China", "Peng Cheng Laboratory, Shenzhen, China",
+    "Weill Cornell Medicine, New York, NY, USA", "",
+])
+def test_official_lists_namesakes(aff):
+    assert both_lists(aff) == (set(), set())
+
+
+def test_one_institution_on_several_lists_is_one_row_per_list():
+    got = [m for m in wp.match_affiliation("Sichuan University, Chengdu, China") if m[0] != wp.COUNTRY]
+    assert got == [(wp.HOUSE, "SASTIND university", 37, "Sichuan University"),
+                   (wp.DESIGNATED, "China", None, "Sichuan University"),
+                   (wp.ENTITY_LIST, "China", None, "Sichuan University")]
+
+
+def test_official_lists_do_not_change_guard_sensitive():
+    assert all(req is None and excl is None for code, _, _, _, _, req, excl in wp.ENTITIES
+               if code in (wp.DESIGNATED, wp.ENTITY_LIST))
+
+
 # ---- country-of-concern ----------------------------------------------------------------
 @pytest.mark.parametrize("aff, countries", [
     ("Fudan University, Shanghai, China", {"China"}),
@@ -421,7 +589,27 @@ def test_funding_patterns(agency, grant_id, programs):
     assert wp.match_funder(agency, grant_id) == programs
 
 
+@pytest.mark.parametrize("agency, programs", [
+    ("Thousand Talents Plan", ["Thousand Talents Plan"]),
+    ("Thousand Young Talents Program of China", ["Thousand Talents Plan"]),
+    ("1000 Talents Program", ["Thousand Talents Plan"]),
+    ("Ten Thousand Talents Program", []), ("Ten-Thousand Talents Plan of Zhejiang", []),
+    ("Hundred Talents Program of the Chinese Academy of Sciences", ["Hundred Talents Plan"]),
+    ("Pearl River Talent Recruitment Program", ["Pearl River Talent Program"]),
+    ("Pearl River Talent Plan", ["Pearl River Talent Program"]),                 # not also River Talents
+    ("Pearl River S&T Nova Program of Guangzhou", []),
+    ("River Talents Plan", ["River Talents Plan"]), ("Columbia River Intertribal Commission", []),
+    ("Changjiang Scholars Program", ["Changjiang Scholar Distinguished Professorship"]),
+    ("Russian Academic Excellence Project 5-100", ["Project 5-100"]),
+    ("Project 5-1000", []), ("Grant 5-100", []), ("Talent Fund of Ohio State University", []),
+])
+def test_funding_programs_named_by_the_1286_list(agency, programs):
+    assert wp.match_funder(agency) == programs
+    assert wp.match_funder("", agency) == []                # the agency text only
+
+
 def test_funding_program_count():
+    assert len(wp.FUND_1286) == 6 and not {n for n, _ in wp.FUND_1286} & {n for n, _ in wp.FUND}
     assert len(wp.FUND) == 20 and len({n for n, _ in wp.FUND}) == 20
 
 

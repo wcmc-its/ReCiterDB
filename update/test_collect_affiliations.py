@@ -270,7 +270,9 @@ def test_apply_rebuilds_matches_from_stored_strings():
     rows = [r for sql, p in eng.log if sql == ca.INS_MATCH for r in p]
     assert {(r["list_code"], r["entity"], r["rank"], r["is_institution_author"]) for r in rows} == {
         (wp.HOUSE, "Tsinghua University", 1, 1), (wp.COUNTRY, "China", 1, 1),
-        (wp.USUAL, "Harbin Institute of Technology", 3, 0), (wp.COUNTRY, "China", 3, 0)}
+        (wp.USUAL, "Harbin Institute of Technology", 3, 0),
+        (wp.DESIGNATED, "Harbin Institute of Technology", 3, 0),
+        (wp.ENTITY_LIST, "Harbin Institute of Technology", 3, 0), (wp.COUNTRY, "China", 3, 0)}
     tsinghua = [r for r in rows if r["entity"] == "Tsinghua University"]
     assert len(tsinghua) == 1 and tsinghua[0]["affiliation"] == "Tsinghua University, Beijing, China"
     assert tsinghua[0]["category"] == "SASTIND university" and tsinghua[0]["list_no"] == 45
