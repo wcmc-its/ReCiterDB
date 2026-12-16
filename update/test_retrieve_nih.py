@@ -228,12 +228,13 @@ def run_all_main(failing):
         return name not in failing
 
     names = ["run_script", "run_external_article_etl", "run_external_abstract_import",
-             "aar_lanes_safe", "upload_log_to_s3"]
+             "run_external_record_flags", "aar_lanes_safe", "upload_log_to_s3"]
     saved = {k: getattr(run_all, k) for k in names}
     try:
         run_all.run_script = fake_run_script
         run_all.run_external_article_etl = lambda: None
         run_all.run_external_abstract_import = lambda: None
+        run_all.run_external_record_flags = lambda: None   # on by default; not under test
         run_all.aar_lanes_safe = lambda: False   # skip the lanes; not under test
         run_all.upload_log_to_s3 = lambda: None
         with contextlib.redirect_stdout(io.StringIO()):

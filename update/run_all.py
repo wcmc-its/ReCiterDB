@@ -771,6 +771,25 @@ def run_external_supersede_sweep():
         logger.exception(f"External supersede sweep failed (ignored — reports already drop the twins): {e}")
 
 
+def run_external_record_flags():
+    """Rebuild external_record_flag (v3.25): likely-duplicate flags on ACCEPTED external
+    records for PM's "Manually added publications" report (computeExternalRecordFlags.py has
+    the rules). Runs after the supersede sweep, so tonight's superseded records drop out.
+
+    ON by default (EXTERNAL_RECORD_FLAGS=off skips it): it writes only its own table, in one
+    transaction. Isolated: a failure is logged, the report keeps last night's flags, and it
+    can NEVER fail the nightly."""
+    try:
+        mode = (os.getenv("EXTERNAL_RECORD_FLAGS") or "on").strip().lower()
+        if mode == "off":
+            logger.info("External record flags: EXTERNAL_RECORD_FLAGS=off — skipped")
+            return
+        run_script("externalRecordFlags", "python3 computeExternalRecordFlags.py",
+                   timeout_seconds=int(os.getenv("EXTERNAL_RECORD_FLAGS_TIMEOUT_SECONDS", "600")))
+    except Exception as e:
+        logger.exception(f"External record flags failed (ignored — the report keeps last night's flags): {e}")
+
+
 def run_aar_close_attributed():
     """Nightly DB-side closer for open AAR rows ReCiter has already attributed.
 
@@ -969,6 +988,8 @@ def main():
     # the AAR guard: it is incremental, and a short person_article only delays collection.
     if overall_success:
         run_external_supersede_sweep()        # OFF unless EXTERNAL_SUPERSEDE_SWEEP=dry-run|apply
+        run_external_record_flags()           # nightly (EXTERNAL_RECORD_FLAGS=off skips): PM manually
+                                              # added report's duplicate flags (v3.25)
         run_research_security()               # OFF unless RESEARCH_SECURITY_MODE=dry-run|apply (v3.13)
 
     # --- R1 (PM #1105): name the non-blocking steps that failed, last, so the log shows them ---
