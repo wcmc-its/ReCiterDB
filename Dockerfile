@@ -25,6 +25,7 @@ COPY update/dataTransformer.py ./
 COPY update/executeFeatureGenerator.py ./
 COPY update/retrieveExternalArticles.py ./
 COPY update/supersedeExternalRecords.py ./
+COPY update/computeExternalRecordFlags.py ./
 COPY update/externalAbstractImport.py ./
 COPY update/enrichArticles.py ./
 COPY update/run_all.py ./
