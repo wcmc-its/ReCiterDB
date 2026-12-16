@@ -374,7 +374,8 @@ def countries_of_concern(aff):
 
 
 # ---- country-additional ---------------------------------------------------------
-# The country name, plus the capital (and Yangon) as the country-of-concern list does.
+# The country name, plus the capital for all but Eritrea (and Yangon for Burma). A string
+# that names only another city (Karachi, Jeddah, Asmara) is missed.
 # Every guard is a lookaround next to the token, never a whole-string or whole-clause
 # test: stored DynamoDB strings join an author's affiliations with ", ", so a wider guard
 # could let one institution hide another. That is also why guard_sensitive() does not
