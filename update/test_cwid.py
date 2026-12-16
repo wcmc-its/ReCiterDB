@@ -252,6 +252,14 @@ url = efg.feature_generator_url("https://h/reciter/feature-generator/by/uid", "f
 assert url.startswith("https://h/reciter/feature-generator/by/uid?uid=fredhutch_A.B&useGoldStandard=AS_EVIDENCE&"), url
 assert url.endswith("&analysisRefreshFlag=true&retrievalRefreshFlag=ALL_PUBLICATIONS"), url
 assert "uid=a%26b%3D1%20c&" in efg.feature_generator_url("u", "a&b=1 c", "X"), "uid is URL-encoded"
+calls = []
+def fake_request(uid):
+    calls.append(uid)
+    return "ok" if uid == "b" else "connection_error"
+assert efg.retry_connection_failures(
+    ["a", "b", "c", "d"], ["ok", "connection_error", "http_error", "connection_error"], fake_request) == (2, 1)
+assert calls == ["b", "d"], "only connection errors are retried, once each; HTTP errors are not"
+assert efg.retry_connection_failures(["a"], ["http_error"], fake_request) == (0, 0) and calls == ["b", "d"]
 
 # --- Dockerfile ships the module both scripts import ---------------------------------
 dockerfile = open(os.path.join(ROOT, "Dockerfile")).read()

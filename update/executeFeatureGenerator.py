@@ -268,19 +268,36 @@ def make_curl_request(person_identifier):
             logger.info(
                 f"[{person_identifier}] Success: {len(response.text)} bytes received"
             )
-        else:
-            logger.error(
-                f"[{person_identifier}] Failed with status {response.status_code}: {response.text}"
-            )
+            return "ok"
+        logger.error(
+            f"[{person_identifier}] Failed with status {response.status_code}: {response.text}"
+        )
+        return "http_error"
 
+    except requests.exceptions.ConnectionError as e:
+        # e.g. RemoteDisconnected ("Remote end closed connection without response")
+        logger.exception(
+            f"[{person_identifier}]  Connection error after retries: {e}"
+        )
+        return "connection_error"
     except requests.exceptions.RequestException as e:
         logger.exception(
             f"[{person_identifier}]  Exception occurred after retries: {e}"
         )
+        return "error"
     finally:
         logger.info("")  # Blank line in logs for readability
 
-    return True
+
+def retry_connection_failures(person_identifiers, results, request=make_curl_request):
+    """Retry, once and one at a time, the uids whose request died at the connection level
+    (the remote end dropped it). HTTP errors such as a 500 are not retried: those uids fail
+    the same way every run. Returns (retried, recovered)."""
+    failed = [uid for uid, r in zip(person_identifiers, results) if r == "connection_error"]
+    recovered = sum(1 for uid in failed if request(uid) == "ok")
+    logger.info(f"Connection-error retry: {len(failed)} retried, {recovered} recovered"
+                + (f" ({', '.join(failed)})" if failed else ""))
+    return len(failed), recovered
 
 # ------------------------------
 # Main Execution
@@ -302,7 +319,9 @@ def main():
         logger.info(f"Using {MAX_WORKERS} workers, rate limit {REQUESTS_PER_SECOND} req/sec")
 
         with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
-            executor.map(make_curl_request, person_identifiers)
+            results = list(executor.map(make_curl_request, person_identifiers))
+
+        retry_connection_failures(person_identifiers, results)
 
         logger.info("Processing complete for Feature Generator.")
 
