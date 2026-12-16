@@ -435,7 +435,8 @@ def ed_people_main():
          "weillCornellEduPrimaryTitle", "labeledURI;onlineDirectory",
          "labeledURI;pops", "labeledURI;vivo",
          "weillCornellEduPrimaryOrganization;faculty",
-         "weillCornellEduPrimaryOrganization;student"],
+         "weillCornellEduPrimaryOrganization;student",
+         "sn", "givenName", "weillCornellEduMiddleName"],
     )
 
     def mapper(row):
@@ -454,6 +455,10 @@ def ed_people_main():
             "facultyRank": next(
                 (v for k, v in FACULTY_RANK.items() if k in ptypes), ""),
             "primaryOrg": orgs.get(org, ""),
+            # Fallback name only, read by finalize() when no SOR source named
+            # this person. Not UPSERT_COLUMNS (so _coerce drops them) and not
+            # MAX_COLUMNS (so they can never beat a SOR name).
+            **{f"ed_{k}": v for k, v in _name_mapper(row).items()},
         }
         for ptype in ptypes:
             flag = PERSON_TYPE_FLAGS.get(ptype)
@@ -1443,6 +1448,13 @@ def finalize(merged):
             or r.get("inactiveDepartment")
             or "")
 
+        # Name falls back to ed-people only when no SOR source (faculty,
+        # students, NYP residents, alumni) supplied one: postdocs, NYP
+        # affiliates and some MD students otherwise land with a NULL name.
+        if not r.get("surname") and not r.get("givenName"):
+            for col in ("surname", "givenName", "middleName"):
+                r[col] = r.get(f"ed_{col}", "")
+
         if cwid in EXCLUDED_CWIDS:
             continue
 
@@ -2088,11 +2100,18 @@ def demo():
         "b": {"abc1001": {"surname": "Zeta", "primaryTitle": "Professor",
                           "primaryAcademicDepartment": "Medicine"},
               "nob0003": {"surname": "Nobody"}},
+        # ed_people_main's fallback name: used only when no SOR source named the
+        # person, and never over a SOR name (pdc4004 has one, pdc4005 does not).
+        "c": {"pdc4004": {"ed_surname": "Edname", "ed_givenName": "Ed",
+                          "ed_middleName": "E", "postdoc": "yes", "nonFaculty": "yes"},
+              "pdc4005": {"ed_surname": "Postdoc", "ed_givenName": "Pat",
+                          "ed_middleName": "Q", "postdoc": "yes", "nonFaculty": "yes"}},
     }
+    collected["a"]["pdc4004"] = {"surname": "Sorname", "givenName": "Sam"}
     real_sources, real_excluded = dict(SOURCES), set(EXCLUDED_CWIDS)
     try:
         SOURCES.clear()
-        SOURCES.update({"a": None, "b": None})
+        SOURCES.update({"a": None, "b": None, "c": None})
         EXCLUDED_CWIDS.clear()
         EXCLUDED_CWIDS.add("exc0001")
         rows = {r["cwid"]: r for r in finalize(merge(collected))}
@@ -2113,6 +2132,11 @@ def demo():
     assert "exc0001" not in rows, "excluded cwid dropped"
     assert "nob0003" not in rows, "no role and no department - filtered out"
     assert rows["abc1001"]["startDateWCMFaculty"] is None, "empty year is NULL not 0"
+    assert (rows["pdc4005"]["surname"], rows["pdc4005"]["givenName"],
+            rows["pdc4005"]["middleName"]) == ("Postdoc", "Pat", "Q"), "ED name fills a blank"
+    assert (rows["pdc4004"]["surname"], rows["pdc4004"]["givenName"],
+            rows["pdc4004"]["middleName"]) == ("Sorname", "Sam", None), "SOR name wins whole"
+    assert not any(k.startswith("ed_") for k in rows["pdc4005"]), "helper keys never written"
 
     assert _mssql_target("jdbc:sqlserver://asms.db:1433;databaseName=ASMS") == ("asms.db", 1433)
 
