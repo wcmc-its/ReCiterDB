@@ -334,6 +334,72 @@ def test_country_rows_are_their_own_list():
     assert wp.match_affiliation("") == [] and wp.match_affiliation(None) == []
 
 
+# ---- country-additional ----------------------------------------------------------------
+@pytest.mark.parametrize("aff, countries", [
+    ("Belarusian State Medical University, Minsk, Belarus", {"Belarus"}),
+    ("Republican Scientific Center, Minsk", {"Belarus"}),
+    ("Institute of Physiology, Minsk, Byelorussia", {"Belarus"}),
+    ("University of Medicine 1, Yangon, Myanmar", {"Burma/Myanmar"}),
+    ("Rangoon General Hospital, Rangoon, Burma", {"Burma/Myanmar"}),
+    ("Department of Medical Research, Myanmar (Burma)", {"Burma/Myanmar"}),
+    ("Ministry of Health, Union of Burma.", {"Burma/Myanmar"}),
+    ("Ministry of Health, Nay Pyi Taw", {"Burma/Myanmar"}),
+    ("Orotta School of Medicine, Asmara, Eritrea", {"Eritrea"}),
+    ("Universidad Nacional Autónoma de Nicaragua, León, Nicaragua", {"Nicaragua"}),
+    ("Hospital Infantil Manuel de Jesús Rivera, Managua", {"Nicaragua"}),
+    ("Aga Khan University, Karachi, Pakistan", {"Pakistan"}),
+    ("Quaid-i-Azam University, Islamabad 45320", {"Pakistan"}),
+    ("King Saud University, Riyadh 11451, Saudi Arabia", {"Saudi Arabia"}),
+    ("King Abdulaziz University, Jeddah, Kingdom of Saudi Arabia", {"Saudi Arabia"}),
+    ("Avicenna Tajik State Medical University, Dushanbe, Tajikistan", {"Tajikistan"}),
+    ("State Medical University of Turkmenistan, Ashgabat", {"Turkmenistan"}),
+    # two institutions in one joined string: one never hides the other
+    ("Weill Cornell Medicine, New York, NY, USA, Aga Khan University, Karachi, Pakistan", {"Pakistan"}),
+    ("King Saud University, Riyadh, Saudi Arabia; Aga Khan University, Karachi, Pakistan",
+     {"Pakistan", "Saudi Arabia"}),
+    ("Shoklo Malaria Research Unit, Thailand-Myanmar border; University of Medicine 2, Yangon, Myanmar",
+     {"Burma/Myanmar"}),
+    ("King Faisal Hospital, Riyadh, Saudi Arabia, MD Anderson Cancer Center, Houston", {"Saudi Arabia"}),
+])
+def test_country_additional_positive(aff, countries):
+    assert hits(aff, wp.COUNTRY_ADDITIONAL) == countries
+
+
+@pytest.mark.parametrize("aff", [
+    "Szpital Powiatowy, Mińsk Mazowiecki, Poland",
+    "Burma Road Clinic, Singapore", "Burma J, Department of Surgery, Leiden, The Netherlands",
+    "Dr. Burma is with the University of Leeds, Leeds, UK", "Burma Center, Amsterdam",
+    "Jalan Burma, Penang, Malaysia", "Burmah Oil Company, Swindon, UK",
+    "Tan Tock Seng Hospital, Rangoon Road, Singapore",
+    "Shoklo Malaria Research Unit, Thailand-Myanmar border, Mae Sot, Thailand",
+    "Clinic on the Thai–Myanmar border, Tak, Thailand",
+    "Calle Nicaragua 4500, Buenos Aires, Argentina", "Avenida Nicaragua, Alicante, Spain",
+    "Institute of Public Health, Dacca, East Pakistan", "Pakistan Journal of Medical Sciences",
+    "Government Medical College, Islamabad, Anantnag, India",
+    "Pakistani American Physicians Association, Westmont, IL, USA",
+    "Saudi German Hospital, Cairo, Egypt", "Saudi Arabian Cultural Mission, Fairfax, VA, USA",
+    "King Abdulaziz Chair, University of California, Santa Barbara",
+    "Emory University, Atlanta, Georgia, USA", "Tbilisi State Medical University, Tbilisi, Georgia",
+    "Tashkent Medical Academy, Tashkent, Uzbekistan", "Addis Ababa University, Addis Ababa, Ethiopia",
+    "Peking University, Beijing, China", "Sechenov University, Moscow, Russia",
+    "Weill Cornell Medicine, New York, NY 10065, USA", "",
+])
+def test_country_additional_negative(aff):
+    assert hits(aff, wp.COUNTRY_ADDITIONAL) == set()
+
+
+def test_country_additional_is_its_own_list():
+    """The two country lists share no entity, and a string in one adds nothing to the other."""
+    names = {name for name, _ in wp._COUNTRIES_ADDITIONAL}
+    assert names == {"Belarus", "Burma/Myanmar", "Eritrea", "Nicaragua", "Pakistan", "Saudi Arabia",
+                     "Tajikistan", "Turkmenistan"}
+    assert not names & set(wp._COUNTRY_ORDER)
+    assert wp.match_affiliation("Aga Khan University, Karachi, Pakistan") == [
+        (wp.COUNTRY_ADDITIONAL, "Country", None, "Pakistan")]
+    assert hits("Joint lab: Minsk, Belarus and Moscow, Russia", wp.COUNTRY) == {"Russia"}
+    assert len(wp.COUNTRY_ADDITIONAL) <= 40                  # watchlist_match.list_code
+
+
 # ---- funding-flags -----------------------------------------------------------------------
 @pytest.mark.parametrize("agency, grant_id, programs", [
     ("China Scholarship Council", "201906230123", ["China Scholarship Council (CSC)"]),

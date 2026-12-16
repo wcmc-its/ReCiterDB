@@ -992,7 +992,7 @@ CREATE TABLE IF NOT EXISTS `article_affiliation_state` (
 
 CREATE TABLE IF NOT EXISTS `watchlist_match` (
   `article_id`            VARCHAR(96)  NOT NULL,
-  `list_code`             VARCHAR(40)  NOT NULL,  -- house-1286-nominations / usual-suspects / country-of-concern
+  `list_code`             VARCHAR(40)  NOT NULL,  -- house-1286-nominations / usual-suspects / country-of-concern / country-additional
   `category`              VARCHAR(64)  NOT NULL,
   `list_no`               INT          NULL,      -- number on the source list, where it has one
   `entity`                VARCHAR(160) NOT NULL,

@@ -19,6 +19,11 @@ Lists (list_code):
                           ';'-separated clause and skip US place names, so the two differ
                           on purpose. A far wider net than the entity lists: keep it out
                           of entity totals.
+  country-additional      Any affiliation in Belarus, Burma/Myanmar, Eritrea, Nicaragua,
+                          Pakistan, Saudi Arabia, Tajikistan or Turkmenistan. entity = the
+                          country. Its own code, so country-of-concern counts do not
+                          change. A configured set of countries, not a transcription of one
+                          published list. As wide a net: keep it out of entity totals too.
   funding-flags           China Scholarship Council and named talent programs in grant
                           metadata (match_funder). Paper-level: says nothing about which
                           author held the award.
@@ -37,6 +42,7 @@ import unicodedata
 HOUSE = 'house-1286-nominations'
 USUAL = 'usual-suspects'
 COUNTRY = 'country-of-concern'
+COUNTRY_ADDITIONAL = 'country-additional'
 FUNDING = 'funding-flags'
 
 CAS = r'(Chinese Academy of Sciences|\bCAS\b)'
@@ -367,6 +373,42 @@ def countries_of_concern(aff):
     return [c for c in _COUNTRY_ORDER if c in found]
 
 
+# ---- country-additional ---------------------------------------------------------
+# The country name, plus the capital (and Yangon) as the country-of-concern list does.
+# Every guard is a lookaround next to the token, never a whole-string or whole-clause
+# test: stored DynamoDB strings join an author's affiliations with ", ", so a wider guard
+# could let one institution hide another. That is also why guard_sensitive() does not
+# need to know about this list.
+_NOT_STREET = r"(?<!\bcalle )(?<!\bavenida )(?<!\bjalan )(?<!\brue )"
+_NOT_PLACE = _NOT_US_PLACE + r"(?!\s+Journal\b)"
+_COUNTRIES_ADDITIONAL = [(name, re.compile(rx, re.I)) for name, rx in (
+    # Minsk Mazowiecki is a town in Poland.
+    ("Belarus", r"\b(Belarus|B[yi]elorussia|Minsk(?! Mazowiecki))\b" + _NOT_PLACE),
+    # "Burma" is also a surname and a street name, so it counts only as a whole comma part
+    # or bracket ("Rangoon, Burma", "Myanmar (Burma)") or as "Union of Burma". "Thailand-
+    # Myanmar border" describes sites in Thailand.
+    ("Burma/Myanmar", r"\b(?<!Thailand-)(?<!Thai-)Myanmar\b(?!-Thai)(?!\s+border\b)" + _NOT_PLACE +
+                      r"|(?:^|[,;(])\s*Burma\s*(?=$|[,;)]|\.\s*$)" + _NOT_PLACE +
+                      r"|\bUnion of Burma\b"
+                      r"|\b(Yangon|Rangoon|Nay\s?pyi\s?(daw|taw))\b" + _NOT_PLACE),
+    ("Eritrea", r"\bEritrea\b" + _NOT_PLACE),
+    ("Nicaragua", _NOT_STREET + r"\b(Nicaragua|Managua)\b" + _NOT_PLACE),
+    # East Pakistan is Bangladesh since 1971. Islamabad is also a name of Anantnag, Kashmir.
+    ("Pakistan", r"(?<!\bEast )\bPakistan\b" + _NOT_PLACE +
+                 r"|\bIslamabad\b(?!\s*[,(]?\s*(Anantnag|Kashmir))" + _NOT_PLACE),
+    # Not "Saudi" alone: the Saudi German Hospitals are also in Egypt and the UAE.
+    ("Saudi Arabia", r"\b(Saudi Arabia|Riyadh)\b" + _NOT_PLACE),
+    ("Tajikistan", r"\b(Tajikistan|Tadzhikistan|Dushanbe)\b" + _NOT_PLACE),
+    ("Turkmenistan", r"\b(Turkmenistan|Ashgabat|Ashkhabad)\b" + _NOT_PLACE),
+)]
+
+
+def additional_countries(aff):
+    """The country-additional countries named in one normalized affiliation string, in a
+    fixed order."""
+    return [name for name, rx in _COUNTRIES_ADDITIONAL if rx.search(aff)]
+
+
 # ---- matching ---------------------------------------------------------------------
 def norm(s):
     s = unicodedata.normalize('NFKD', s if isinstance(s, str) else '')
@@ -400,6 +442,8 @@ def match_affiliation(aff):
             out.append((list_code, cat, n, name))
     for country in countries_of_concern(a):
         out.append((COUNTRY, COUNTRY_CATEGORY, None, country))
+    for country in additional_countries(a):
+        out.append((COUNTRY_ADDITIONAL, COUNTRY_CATEGORY, None, country))
     return out
 
 
