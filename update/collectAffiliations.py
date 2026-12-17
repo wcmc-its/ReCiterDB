@@ -383,7 +383,7 @@ class Tally:
             self.inst[code] += r.get("is_institution_author", 0)
 
     def report(self, label):
-        for code in (wp.HOUSE, wp.USUAL, wp.COUNTRY, wp.FUNDING):
+        for code in (wp.HOUSE, wp.USUAL, wp.DESIGNATED, wp.ENTITY_LIST, wp.COUNTRY, wp.COUNTRY_ADDITIONAL, wp.FUNDING):
             extra = "" if code == wp.FUNDING else f", {self.inst[code]} where our author lists the entity"
             print(f"  {label} {code}: {self.rows[code]} rows on "
                   f"{len(self.articles.get(code, ()))} articles{extra}")
