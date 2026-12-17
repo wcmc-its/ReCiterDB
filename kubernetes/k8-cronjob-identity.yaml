@@ -30,6 +30,10 @@ spec:
       backoffLimit: 2
       template:
         spec:
+          # IRSA role: S3 read of the Cornell HR extract (cornell_hr_feed) and the
+          # DynamoDB Identity scan for alternate names. The static AWS keys that
+          # envFrom used to bring in were removed from the k8s secrets in 2026-12.
+          serviceAccountName: reciterdb-cronjob-sa
           containers:
           - name: reciterdb-identity
             image: CONTAINER_IMAGE
