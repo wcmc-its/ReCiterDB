@@ -47,6 +47,7 @@ NICKNAMES = (
     "abigail abby", "madeline maddie", "isabelle isabella bella", "olivia olive",
     "francis frank", "henry hank harry", "albert al", "allen alan allan",
     "stephanie steph", "valerie val", "virginia ginny", "jonathan jon")
+NICKNAMES_SHA256 = "eb30c64eb5a0542bd09b234478707473bc3f1ddd802f2d528168a36a84f3a91b"
 _NICK = {}
 for _group in NICKNAMES:
     for _name in _group.split():
@@ -369,6 +370,12 @@ def _selftest():
             bad.append((c, got))
     ok = not bad
     print(f"[{'PASS' if ok else 'FAIL'}] port agrees with ReCiter on {len(cases)} cases", bad[:3])
+
+    import hashlib
+    same = hashlib.sha256("\n".join(NICKNAMES).encode("utf-8")).hexdigest() == NICKNAMES_SHA256
+    ok &= same
+    print(f"[{'PASS' if same else 'FAIL'}] nicknames match their digest (change it here and in "
+          "Publication Manager's src/lib/nicknames.ts together)")
 
     def rule(names, fore, external=False):
         score, _name, why = assess([dict(zip(("first", "middle"), n)) for n in names], fore, external)
