@@ -84,7 +84,7 @@ from datetime import date, datetime
 import requests
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from identity_index import (IdentityIndex, CAMPUS_WCM,  # noqa: E402
+from identity_index import (held_json, held_of, single_flag, IdentityIndex, CAMPUS_WCM,  # noqa: E402
                             byline_orcid_enabled, bare_orcid)
 import aar_db                                          # noqa: E402
 from aar_universe_scopus import (                      # noqa: E402
@@ -325,8 +325,9 @@ def _build_row(w, i, n, author, top, cands, run_ts, dup_map=None):
         "top_cohort_size": cohort,
         "top_given_match": top["given_match"] if top else None,
         "top_affil_match": int(bool(top["affil_dept_match"])) if top else None,
-        "n_candidates": len(cands), "single_candidate": int(cohort == 1) if cohort else None,
+        "n_candidates": len(cands), "single_candidate": single_flag(top),
         "candidate_cwids_json": json.dumps(_compact(cands)),
+        "held_candidates_json": held_json(cands, _compact),
         "dup_flag": int(bool(dup_uid)),
         "dup_reason": (f"Already added as ExternalArticle for {dup_uid} ({dup_how})"
                        if dup_uid else None),
@@ -677,7 +678,7 @@ def run(since, until, apply_writes=False, recheck=True, idx=None, venue_lookup=N
             cands, _ = wcm_lane_candidates(idx, au, w.get("publication_year"), frozenset(),
                                            subfield, au.get("byline_orcid"))
             top = cands[0] if cands else None
-            if top is None:
+            if top is None and not held_of(cands):
                 unmatched += 1
                 continue
             rows.append(_build_row(w, i, n, au, top, cands, run_ts, dup_map=dup_map))

@@ -74,6 +74,8 @@ COPY update/web_seed_hosts.txt ./
 
 # AAR Scopus lane (not-in-PubMed WCM authorship detector — weekly, gated in run_all.py)
 COPY update/identity_index.py ./
+# Imported by identity_index.py (AAR_NAME_SCORE).
+COPY update/name_score.py ./
 COPY update/aar_db.py ./
 COPY update/aar_universe_scopus.py ./
 COPY update/scopus_afids.csv ./

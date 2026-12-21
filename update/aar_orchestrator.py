@@ -55,7 +55,7 @@ import aar_gate as gate
 import aar_matcher as matcher
 import aar_db
 import aar_universe_scopus as scop     # the byline-ORCID helpers the Scopus lane owns
-from identity_index import byline_orcid_pubmed_enabled
+from identity_index import byline_orcid_pubmed_enabled, held_json, held_of, single_flag
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_STATE = os.path.join(REPO, "analysis", "adversarial_attribution_review", "state")
@@ -336,6 +336,12 @@ def _already_curated(top, attributed=(), byline=None, pmid=None, prod_holds=None
     return held is not None and held >= gate.STORAGE_THRESHOLD
 
 
+def _lead(cands):
+    """Who `_already_curated` asks about: the pick, or with nobody to propose the first
+    person held back. Holding someone back must not re-open a paper they already hold."""
+    return next(iter(cands or held_of(cands)), None)
+
+
 def _db_rows(resolved_auth, run_date, attr_by_pmid=None, prod_holds=None):
     """authorship_review rows for matched authorships, classified PER-AUTHORSHIP:
     absent (top candidate never scored) / buried (FG<30). An authorship _already_curated
@@ -364,7 +370,7 @@ def _db_rows(resolved_auth, run_date, attr_by_pmid=None, prod_holds=None):
     out = []
     for a, i, n, au, cands, top in resolved_auth:
         byline = _byline(au)
-        if _already_curated(top, attr_by_pmid.get(a["pmid"], ()), byline,
+        if _already_curated(_lead(cands), attr_by_pmid.get(a["pmid"], ()), byline,
                             a["pmid"], prod_holds):
             continue                                   # already curated -- not a queue record
         t = top or {}
@@ -409,8 +415,9 @@ def _db_rows(resolved_auth, run_date, attr_by_pmid=None, prod_holds=None):
             "top_cohort_size": cohort,
             "top_given_match": t.get("given_match"),
             "top_affil_match": (int(bool(t["affil_dept_match"])) if top else None),
-            "n_candidates": len(cands), "single_candidate": int(cohort == 1),
+            "n_candidates": len(cands), "single_candidate": single_flag(top) or 0,
             "candidate_cwids_json": json.dumps(_compact(cands)),
+            "held_candidates_json": held_json(cands, _compact),
             # v3.15 columns, as aar_universe_scopus._build_row writes them. NULL unless
             # AAR_BYLINE_ORCID_PUBMED put an ORCID on the author block.
             "byline_orcid": au.get("byline_orcid"),
@@ -527,7 +534,7 @@ def run(date_from, date_to, state_dir, export_dir, run_date, workers=16, max_rec
                                       **({"byline_orcid": au["byline_orcid"]}
                                          if au.get("byline_orcid") else {}))
             # Cornell cwids have no identity-only input to warm (match_authorship skips them).
-            cwid_pool.update(c["cwid"] for c in cands if not c.get("campus"))
+            cwid_pool.update(c["cwid"] for c in cands + held_of(cands) if not c.get("campus"))
             authorships.append((a, i, n, au, cands))
     log(f"      {len(authorships)} WCM authorships; {len(cwid_pool)} distinct candidate CWIDs")
 
@@ -577,7 +584,7 @@ def run(date_from, date_to, state_dir, export_dir, run_date, workers=16, max_rec
 
     n_row_suggested = sum(
         1 for a, i, n, au, cands, top in resolved_auth
-        if _already_curated(top, attr_by_pmid.get(a["pmid"], ()), _byline(au),
+        if _already_curated(_lead(cands), attr_by_pmid.get(a["pmid"], ()), _byline(au),
                             a["pmid"], prod_holds))
     log(f"      {len(suggested_pmids)} articles have >=1 authorship already SUGGESTED "
         f"(article-level, informational); {n_row_suggested}/{len(resolved_auth)} individual "
@@ -595,7 +602,7 @@ def run(date_from, date_to, state_dir, export_dir, run_date, workers=16, max_rec
 
     new_rows = []
     for a, i, n, au, cands, top in resolved_auth:
-        if _already_curated(top, attr_by_pmid.get(a["pmid"], ()), _byline(au),
+        if _already_curated(_lead(cands), attr_by_pmid.get(a["pmid"], ()), _byline(au),
                             a["pmid"], prod_holds):
             continue                                  # THIS authorship is already suggested/covered
         new_rows.append({
@@ -1291,7 +1298,7 @@ def run_backfill(state_dir, run_date, workers=16, batch_size=500, limit=None, wr
                                           top_k=5, pub_year=a.get("pub_year"),
                                           **({"byline_orcid": au["byline_orcid"]}
                                              if au.get("byline_orcid") else {}))
-                cwid_pool.update(c["cwid"] for c in cands if not c.get("campus"))
+                cwid_pool.update(c["cwid"] for c in cands + held_of(cands) if not c.get("campus"))
                 authorships.append((a, j, n, au, cands))
         pool = sorted(c for c in cwid_pool if c not in io._cache)
         if pool:

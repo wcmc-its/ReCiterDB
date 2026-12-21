@@ -54,6 +54,12 @@ spec:
             # NOT listed either: it ships off, needs AAR_BYLINE_ORCID, and is turned on live
             # with `kubectl set env` after a read of `backfill_byline_orcid.py --pubmed`'s
             # dry run.
+            # AAR_NAME_SCORE (on a byline that spells out a first name, all lanes stop
+            # suggesting people whose first or middle name scores under name_score.CUT, and
+            # suggest people whose accepted papers carry the byline's name) is NOT listed
+            # either: it ships off and is turned on live with `kubectl set env`, after
+            # setup/alter_authorship_review_add_held_candidates_v3.27.sql. Rows already open
+            # then need aar_sweep_stale.py and aar_reconcile_open.py, dry run first.
             # AAR Scopus + PubMed lanes (weekly, gated in run_all.py)
             - name: SCOPUS_API_KEY
               valueFrom:

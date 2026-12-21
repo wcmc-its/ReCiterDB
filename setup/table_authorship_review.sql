@@ -91,6 +91,8 @@ CREATE TABLE IF NOT EXISTS `authorship_review` (
   `n_candidates`           INT          NULL,
   `single_candidate`       TINYINT(1)   NULL,                -- cohort_size == 1
   `candidate_cwids_json`   LONGTEXT     NULL,                -- ranked alternates
+  `held_candidates_json`   LONGTEXT     NULL,                -- (v3.27) people held back by the name score, best first:
+                                                             -- the same shape plus "name_score" and "held_reason"
   `dup_flag`               TINYINT(1)   NOT NULL DEFAULT 0,  -- external_article DOI match, restricted to this authorship's candidates
   `dup_reason`             VARCHAR(255) NULL,                -- e.g. "Already added as ExternalArticle for <uid> (DOI match)"
   `accept_conflict`        VARCHAR(500) NULL COMMENT 'ExternalArticleDupCheck 409 verdict from a curator/bulk Accept; NULL = never conflicted',  -- PM-owned, never producer-written: ExternalArticleDupCheck's

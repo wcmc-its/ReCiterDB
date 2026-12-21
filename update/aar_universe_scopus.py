@@ -49,7 +49,7 @@ from datetime import date, datetime, timedelta
 import requests
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from identity_index import (IdentityIndex, CampusRoster, byline_campuses,  # identity roster(s)
+from identity_index import (held_json, held_of, single_flag, IdentityIndex, CampusRoster, byline_campuses,  # identity roster(s)
                             CAMPUS_WCM, CAMPUS_ITHACA, venue_fit_enabled,
                             byline_orcid_enabled, bare_orcid)
 import aar_db                              # shared authorship_review upsert sink
@@ -656,8 +656,9 @@ def _build_row(entry, i, n, author, top, cands, run_ts, dup_map=None):
         "top_cohort_size": cohort,
         "top_given_match": top["given_match"] if top else None,
         "top_affil_match": int(bool(top["affil_dept_match"])) if top else None,
-        "n_candidates": len(cands), "single_candidate": int(cohort == 1) if cohort else None,
+        "n_candidates": len(cands), "single_candidate": single_flag(top),
         "candidate_cwids_json": json.dumps(_compact(cands)),
+        "held_candidates_json": held_json(cands, _compact),
         "dup_flag": int(bool(dup_uid)),
         "dup_reason": (f"Already added as ExternalArticle for {dup_uid} (DOI match)"
                        if dup_uid else None),
@@ -959,6 +960,7 @@ def wcm_lane_candidates(idx, au, pub_year, ithaca_family=None, venue_subfield=No
         kw["venue_subfield"] = venue_subfield
     if byline_orcid:
         kw["byline_orcid"] = byline_orcid
+    kw["external"] = True          # read only by the name score (AAR_NAME_SCORE)
     return idx.candidates(au["last"], au["fore"], au["initials"], au["affiliations"],
                           top_k=top_k, pub_year=pub_year, **kw)
 
@@ -1053,7 +1055,7 @@ def run(aft, bef, apply_writes=False, afid_list=DEFAULT_AFID_LIST, recheck=True,
             cands, _ = wcm_lane_candidates(idx, au, _pub_year(d), ithaca_family, subfield,
                                            au.get("byline_orcid"))
             top = cands[0] if cands else None
-            if top is None:
+            if top is None and not held_of(cands):
                 unmatched += 1                         # nothing to assign (v1 skips unmatched)
                 continue
             rows.append(_build_row(d, i, n, au, top, cands, run_ts, dup_map=dup_map))
@@ -1853,7 +1855,7 @@ def _selftest():
           all(c in aar_db._REFRESH_COLS and c in aar_db._INSERT_COLS
               for c in aar_db._OPTIONAL_COLS)
           and aar_db._OPTIONAL_COLS == ("top_venue_fit", "byline_orcid",
-                                        "byline_scopus_authid", "top_orcid_match"))
+                                        "byline_scopus_authid", "top_orcid_match", "held_candidates_json"))
     _cols, _sql = aar_db._upsert_sql()
     _cols0, _sql0 = aar_db._upsert_sql(aar_db._OPTIONAL_COLS)
     check("upsert names top_venue_fit in the insert and in the refresh when the column exists",
@@ -1921,8 +1923,8 @@ def _selftest():
           "after, with them",
           not any("orcid" in k or "authid" in k for k in _bare.stmts[0][1][0])
           and "orcid" not in _bare.stmts[0][0]
-          and "no top_venue_fit, byline_orcid, byline_scopus_authid, top_orcid_match "
-              "column yet" in _buf.getvalue()
+          and "no top_venue_fit, byline_orcid, byline_scopus_authid, top_orcid_match, "
+              "held_candidates_json column yet" in _buf.getvalue()
           and "byline_orcid=IF(accept_conflict IS NULL, VALUES(byline_orcid), byline_orcid)" in _after.stmts[0][0]
           and "top_orcid_match=IF(accept_conflict IS NULL, VALUES(top_orcid_match), top_orcid_match)" in _after.stmts[0][0]
           and {"byline_scopus_authid", "top_orcid_match"} <= set(_after.stmts[0][1][0]))

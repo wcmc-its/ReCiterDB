@@ -42,7 +42,7 @@ _REFRESH_COLS = [
     "top_fg_score", "top_io_score", "top_confidence", "top_years_after_wcm",
     "top_venue_fit", "top_orcid_match", "top_cohort_size",
     "top_given_match", "top_affil_match", "n_candidates", "single_candidate",
-    "candidate_cwids_json", "dup_flag", "dup_reason", "last_refreshed",
+    "candidate_cwids_json", "held_candidates_json", "dup_flag", "dup_reason", "last_refreshed",
 ]
 # matched_pmid / matched_pmid_source / matched_pmid_at (v2.7, #951 Layer 1): the Scopus
 # lane's DOI/title PubMed-match candidate. In _INSERT_COLS only -- NEVER _REFRESH_COLS.
@@ -65,7 +65,10 @@ _INSERT_COLS = ["pmid", "author_key"] + _REFRESH_COLS + [
 # information_schema once per call and leaves an absent optional column out of its
 # statement. Every lane then writes exactly what it wrote before the column existed, and
 # starts filling it the night after the migration, with no deploy in between.
-_OPTIONAL_COLS = ("top_venue_fit", "byline_orcid", "byline_scopus_authid", "top_orcid_match")
+# held_candidates_json (v3.27, setup/alter_authorship_review_add_held_candidates_v3.27.sql)
+# likewise.
+_OPTIONAL_COLS = ("top_venue_fit", "byline_orcid", "byline_scopus_authid", "top_orcid_match",
+                  "held_candidates_json")
 
 _ENGINE = None
 
@@ -119,6 +122,7 @@ CREATE TABLE IF NOT EXISTS {TABLE} (
   n_candidates           INT          NULL,
   single_candidate       TINYINT(1)   NULL,
   candidate_cwids_json   LONGTEXT     NULL,
+  held_candidates_json   LONGTEXT     NULL,
   dup_flag               TINYINT(1)   NOT NULL DEFAULT 0,
   dup_reason             VARCHAR(255) NULL,
   accept_conflict        VARCHAR(500) NULL COMMENT 'ExternalArticleDupCheck 409 verdict from a curator/bulk Accept; NULL = never conflicted',  -- PM-owned, never producer-written
