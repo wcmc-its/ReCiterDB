@@ -12,8 +12,8 @@ import aar_matcher as matcher                                             # noqa
 import aar_orchestrator as orch                                           # noqa: E402
 import aar_universe_scopus as scop                                        # noqa: E402
 import name_score                                                         # noqa: E402
-from identity_index import (CampusRoster, IdentityIndex, held_of, prior_names,  # noqa: E402
-                            single_flag)
+from identity_index import (CampusRoster, IdentityIndex, cornell_former_enabled,  # noqa: E402
+                            cornell_former_records, held_of, prior_names, single_flag)
 
 fails = []
 
@@ -165,6 +165,74 @@ got, n = both.candidates("Zorn", "Marta", "M", ["Weill Cornell Medicine, New Yor
 check("two rosters: held people of both, one cohort",
       (ids(got), list(why(got)), n, {c["cohort_size"] for c in list(got) + held_of(got)}),
       (["abc12"], ["bbb1"], 2, {2}))
+
+# Cornell's directory beyond `identity` (AAR_CORNELL_FORMER)
+def dirrow(netid, given, surname="Zorn", display=None, cwid=None, year=2005, affiliation="alumni"):
+    return {"netid": netid, "given_name": given, "surname": surname, "cwid": cwid,
+            "display_name": display or f"{given} {surname}", "netid_year": year,
+            "affiliation": affiliation, "is_active_employee": 0, "primary_department": None,
+            "title": None, "primary_college": None}
+
+
+former = cornell_former_records(
+    [dirrow("xx1", "Marta"), dirrow("xx2", "Marta", cwid="AAA9"), dirrow("ABC12", "Marta"),
+     dirrow("xx3", "Greta", display="Greta Jo Zorn"), dirrow("xx4", "M"),
+     dirrow("xx6", "Nora", year=2010, affiliation=None), dirrow("xx5", "Nora", year=2020)],
+    {"aaa9", "abc12"})
+check("directory: a NetID or a CWID already in identity is left out, and a bare initial",
+      [(r["cwid"], r["middle"], r["person_type"]) for r in former],
+      [("xx1", "", "Cornell Alumni"), ("xx3", "Jo", "Cornell Alumni"),
+       ("xx6", "", "Cornell Inactive"), ("xx5", "", "Cornell Alumni")])
+
+
+def ithaca(*people):
+    return IdentityIndex(list(people) + former, campus="cornell-ithaca", names={})
+
+
+CU, WCM = "Cornell University, Ithaca, NY, USA", "Weill Cornell Medicine, New York, NY, USA"
+mona = person("cu1", "Mona", "", campus="cornell-ithaca")
+got, n = ithaca(mona).candidates("Zorn", "Marta", "M", [CU])
+check("directory: the full name is suggested when the roster has nobody, roster cohort kept",
+      (ids(got), why(got), n, got[0]["cohort_size"]), (["xx1"], {"cu1": "first_differs"}, 1, 2))
+check("directory: in no bulk lane", (single_flag(got[0]), got[0]["given_match"], got[0]["name_score"] > 0,
+                                     "orcid_match" in got[0], "venue_fit" in got[0]),
+      (0, "initial", True, False, False))
+row = scop._build_row({"prism:doi": "10.1/x", "eid": "2-s2.0-1"}, 1, 1, dict(author, orcid=None),
+                      got[0], got, "2026-01-01")
+check("directory: the row names them and is not one-candidate",
+      (row["top_cwid"], row["single_candidate"], row["top_given_match"], row["top_orcid_match"]),
+      ("xx1", 0, "initial", None))
+for fore in ("M", "ML", "Mar", "Mina", None):
+    check(f"directory: not on {fore}", "xx1" in ids(ithaca().candidates("Zorn", fore, "M", [CU])[0]), False)
+check("directory: a middle name that disagrees is not suggested or held",
+      [ids(x) + list(why(x)) for x in (ithaca().candidates("Zorn", f, "G", [CU])[0]
+                                       for f in ("Greta J", "Greta P"))], [["xx3"], []])
+check("directory: two people of one name are both listed, never as one candidate",
+      [(ids(x), single_flag(x[0])) for x in (ithaca().candidates("Zorn", "Nora", "N", [CU], pub_year=y)[0]
+                                             for y in (2024, 2015))], [(["xx6", "xx5"], 0), (["xx6"], 0)])
+same = person("cu2", "Marta", "", campus="cornell-ithaca")
+plain = IdentityIndex([same], campus="cornell-ithaca", names={})
+check("directory: a roster suggestion leaves the list as it was",
+      json.dumps(ithaca(same).candidates("Zorn", "Marta", "M", [CU])),
+      json.dumps(plain.candidates("Zorn", "Marta", "M", [CU])))
+wcm = IdentityIndex([person("aaa1", "Marta", "")], names={})
+bare = IdentityIndex([], campus="cornell-ithaca", names={})
+for where in ([WCM], [WCM, CU]):
+    check(f"directory: a WCM suggestion is untouched on {len(where)} campus(es)",
+          json.dumps(CampusRoster(wcm, ithaca=ithaca()).candidates("Zorn", "Marta", "M", where)),
+          json.dumps(CampusRoster(wcm, ithaca=bare).candidates("Zorn", "Marta", "M", where)))
+check("directory: never on a WCM-only byline",
+      ids(CampusRoster(only, ithaca=ithaca()).candidates("Zorn", "Marta", "M", [WCM])[0]), [])
+two = CampusRoster(IdentityIndex([person("zz", "Mona", "")], names={}), ithaca=ithaca())
+for final, want in ((30.0, ["zz"]), (29.9, ["xx1"])):
+    check(f"directory: beside a held person production scores {final}",
+          ids(matcher.match_authorship(dict(author, affiliations=[WCM, CU]), 5, two, Scores(final))), want)
+for env, want in ((("on", "on"), True), ((None, "on"), False), (("on", None), False)):
+    for key, val in zip(("AAR_NAME_SCORE", "AAR_CORNELL_FORMER"), env):
+        os.environ.pop(key, None)
+        if val:
+            os.environ[key] = val
+    check(f"directory: switches {env}", cornell_former_enabled(), want)
 
 if fails:
     sys.exit(f"{len(fails)} FAILED")
