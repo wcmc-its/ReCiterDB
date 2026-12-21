@@ -1168,6 +1168,49 @@ def single_flag(top):
     return int(cohort == 1 and not top.get("name_added")) if cohort else None
 
 
+# ---- the Cornell directory beyond `identity` ----------------------------------
+# `identity` takes only Cornell's research population. Everybody else in Cornell's directory
+# (alumni, retirees, staff, undergraduates, inactive NetIDs) is in
+# identity_cornell_directory alone, and is suggested on the byline's exact full name.
+def cornell_former_enabled():
+    """AAR_CORNELL_FORMER=on, and AAR_NAME_SCORE with it: the middle name is what separates
+    these people from their namesakes. Off by default: a merge to master deploys."""
+    return (name_score.enabled()
+            and (os.environ.get("AAR_CORNELL_FORMER") or "").strip().lower() == "on")
+
+
+def cornell_former_records(rows, identity_cwids):
+    """Roster records, marked `directory_only`, for the identity_cornell_directory `rows` whose
+    NetID and CWID (cornellEduCWID) are both outside `identity_cwids` (lower-cased).
+
+    `historical` stays False: having left is the ordinary case here, not evidence against.
+    `rows` are mappings with netid, given_name, surname, display_name, cwid, netid_year,
+    affiliation, is_active_employee, primary_department, title, primary_college."""
+    out = []
+    for r in rows:
+        given, surname = (r["given_name"] or "").strip(), (r["surname"] or "").strip()
+        if (len(_norm(given)) < 2 or not _norm(surname)
+                or {str(r["netid"]).lower(), str(r["cwid"] or "").lower()} & identity_cwids):
+            continue
+        full = (r["display_name"] or "").strip()
+        middle = (full[len(given):len(full) - len(surname)].strip()
+                  if full.lower().startswith(given.lower() + " ")
+                  and full.lower().endswith(" " + surname.lower()) else "")
+        types = {"cornell-" + (r["affiliation"] or "").strip().lower().replace(" ", "-")}
+        if r["is_active_employee"] == 0:
+            types.add("cornell-inactive")
+        out.append({
+            "cwid": str(r["netid"]).lower(), "given": given, "middle": middle,
+            "surname": surname, "given_norm": _norm(given), "surname_norm": _norm(surname),
+            "dept": canonical_dept(r["primary_department"] or ""),
+            "dept_names": dept_names(r["primary_department"]), "division": "", "program": "",
+            "title": r["title"] or "", "person_type": cornell_person_type(types)[0],
+            "historical": False, "end_year": None, "netid_year": r["netid_year"],
+            "college_names": college_names(r["primary_college"]),
+            "campus": CAMPUS_ITHACA, "directory_only": True})
+    return out
+
+
 # A paper sits in both tables once ReCiter has picked up a curator's accept, so a review row
 # whose paper the person already holds in person_article is left out here and counted there.
 _REVIEWED_BYLINES_SQL = (
@@ -1290,9 +1333,14 @@ class IdentityIndex:
         # AAR_NAME_SCORE: every name we hold per lower-cased cwid, and the prior names by
         # (surname, first name). `known` is None with the switch off, and nothing reads it.
         self.known, self.prior = (None if names is None else {}), {}
+        self.directory_only = {}         # AAR_CORNELL_FORMER: surname -> records
         for r in records:
             if (r.get("campus") or CAMPUS_WCM) != campus:
                 self.n_other_campus += 1
+                continue
+            if r.get("directory_only"):
+                # Reachable by `_directory_hits` only: in no cohort and in no initials tier.
+                self.directory_only.setdefault(r["surname_norm"], []).append(r)
                 continue
             if r.get("cornell_linked"):
                 self.cornell_linked.add(r["cwid"])
@@ -1344,6 +1392,56 @@ class IdentityIndex:
                                          fore, external)[1] or name
                 out[cwid] = dict(rec, given=name["first"], middle=name["middle"])
         return out
+
+    def _directory_hits(self, surname_norm, fore, pub_year, external):
+        """[(record, name score)] for the `directory_only` people whose first name and surname
+        are the byline's, whose middle name the name score accepts, and whose NetID is not
+        newer than the paper: with only a name to go on, one that is was never right (8 decided
+        rows, 2026-12-21)."""
+        out = []
+        if not name_score.spelled_out(fore):
+            return out
+        given, first = _norm(fore), _byline_first_name(fore)
+        for r in self.directory_only.get(surname_norm, ()):
+            if (self._orcid_given_match(r, given, first, "")[0] == "full"
+                    and not netid_gap(r["netid_year"], pub_year)):
+                score, _name, held = name_score.assess(
+                    [{"first": r["given"], "middle": r["middle"]}], fore, external)
+                if not held:
+                    out.append((r, score))
+        return out
+
+    def _directory_list(self, last, fore, affiliations, top_k, pub_year, external, roster):
+        """`roster` = (list, cohort_size) that proposes nobody, with the `directory_only`
+        people the byline names, or as it came when there are none.
+
+        `name_added` and the `initial` tier keep them out of every bulk-accept lane, as a
+        prior name's are. The cohort_size returned stays the roster's: a `CampusRoster` counts
+        it into the lane of the people it merges."""
+        hits = self._directory_hits(_norm(last), fore, pub_year, external)
+        if not hits:
+            return roster
+        size, affil_toks = roster[1] + len(hits), _affil_tokens(affiliations)
+        out = []
+        for rec, score in hits:
+            affil_match, where = self._affil_match(rec, affil_toks)
+            college = not affil_match and self._college_match(rec, affil_toks)
+            out.append({
+                "cwid": rec["cwid"], "name": _display_name(rec),
+                "name_source": "directory", "name_n": None,
+                "dept": rec["dept"], "division": "",
+                "person_type": rec["person_type"], "title": rec["title"],
+                "given_match": "initial",
+                "affil_dept_match": affil_match, "affil_match_on": where,
+                "cohort_size": size, "years_after_wcm": None,
+                "confidence": self._confidence("initial", size, affil_match, False,
+                                               college=college),
+                "name_score": score, "name_added": True, "directory_only": True,
+                "campus": self.campus})
+            if college:
+                out[-1]["affil_college_match"] = True
+        out.sort(key=_rank_key, reverse=True)
+        return Ranked(out[:top_k], held_of(roster[0])), roster[1]
 
     @staticmethod
     def _alt_records(rec, alts):
@@ -1496,13 +1594,14 @@ class IdentityIndex:
             college = cls._load_cornell_colleges(c, campus)
             grad_faculty = cls._load_grad_faculty(c, campus)
             names, prior_only = cls._load_name_score(c, rows, identity_cwids, ithaca_people)
+            directory_only = cls._load_cornell_former(c, campus, identity_cwids)
         records = [cls._record(r, campus_types.get(r["cwid"], ()), r["cwid"] in linked)
                    for r in rows]
         for rec in records:
             if rec["campus"] == CAMPUS_ITHACA:
                 rec["netid_year"] = netid_year.get(str(rec["cwid"]).lower())
                 rec["college_names"] = college_names(college.get(str(rec["cwid"]).lower()))
-        idx = cls(records + person_only + prior_only,
+        idx = cls(records + person_only + prior_only + directory_only,
                   campus=campus, alternate_names=alternate_names,
                   dept_venue_fit=dept_venue_fit, orcid_cwid=orcid_cwid, names=names)
         idx.grad_faculty = grad_faculty
@@ -1564,6 +1663,30 @@ class IdentityIndex:
             "name score: prior names for %d people, %d of them on no roster",
             len(names), len(extra))
         return names, extra
+
+    @staticmethod
+    def _load_cornell_former(conn, campus, identity_cwids):
+        """`cornell_former_records` for the Ithaca roster, or [] on the WCM one, with
+        AAR_CORNELL_FORMER off (nothing is read), or on ANY failure (`_load_orcid_map`'s
+        rule): nobody extra is suggested."""
+        if campus != CAMPUS_ITHACA or not cornell_former_enabled():
+            return []
+        log = logging.getLogger(__name__)
+        try:
+            out = cornell_former_records(conn.execute(text(
+                "SELECT d.netid, d.given_name, d.surname, d.display_name, d.cwid, "
+                "YEAR(d.netid_created) AS netid_year, c.affiliation, c.is_active_employee, "
+                "c.primary_department, c.primary_college, "
+                "COALESCE(c.primary_business_title, c.primary_job_title) AS title "
+                "FROM identity_cornell_directory d "
+                "LEFT JOIN identity_cornell c ON c.netid = d.netid "
+                "ORDER BY d.netid_created, d.netid")).mappings().all(),
+                identity_cwids)
+        except Exception as e:                                       # noqa: BLE001
+            log.warning("Cornell directory unavailable (%r); matching on identity alone", e)
+            return []
+        log.info("Cornell directory: %d people outside identity", len(out))
+        return out
 
     @staticmethod
     def _load_grad_faculty(conn, campus):
@@ -1825,7 +1948,7 @@ class IdentityIndex:
 
     def candidates(self, last, fore=None, initials=None, affiliations=None, top_k=5,
                    pub_year=None, venue_subfield=None, byline_orcid=None, external=False,
-                   _swapped=False):
+                   directory=True, _swapped=False):
         """Ranked candidate CWIDs for one authorship (no identity-only score yet).
 
         `byline_orcid` is the bare ORCID the source attaches to this byline author
@@ -1859,6 +1982,10 @@ class IdentityIndex:
         `external` = the Scopus and OpenAlex lanes, where the name score accepts two things
         it does not on PubMed (`name_score.assess`). Read only with AAR_NAME_SCORE on; the
         list is then a `Ranked`, with the people held back on `.held`, best score first.
+
+        With AAR_CORNELL_FORMER on, an Ithaca list that would propose nobody proposes the
+        people of Cornell's directory who carry the byline's full name (`_directory_list`);
+        `directory` = False leaves them out.
 
         Returns (candidates, cohort_size). cohort_size is the full homonym count
         (surname + initial) the curator faces, even if the list is capped at top_k."""
@@ -1915,7 +2042,11 @@ class IdentityIndex:
                 out = [c for c in out if c["given_match"] == "full"]
                 for c in out:
                     c["cohort_size"] = len(out)
-                return out, len(out)
+                if out:
+                    return out, len(out)
+            if directory and not _swapped:
+                return self._directory_list(last, fore, affiliations, top_k, pub_year,
+                                            external, ([], 0))
             return [], 0
         author_init = _first_initial(fore, initials)
         author_given = _norm(fore)
@@ -2158,8 +2289,11 @@ class IdentityIndex:
         for c in out:
             if c.get("orcid_match"):
                 c.pop("held_reason", None)
-        return Ranked([c for c in out if not c.get("held_reason")][:top_k],
-                      held), cohort_size
+        out = Ranked([c for c in out if not c.get("held_reason")][:top_k], held)
+        if not out and directory and not _swapped:
+            return self._directory_list(last, fore, affiliations, top_k, pub_year, external,
+                                        (out, cohort_size))
+        return out, cohort_size
 
     @staticmethod
     def _orcid_given_match(rec, author_given, author_first, author_init):
@@ -2495,7 +2629,7 @@ class CampusRoster:
             return Ranked(c, held), w_n + c_n
         c, c_n = self.ithaca.candidates(
             *args, byline_orcid=byline_orcid if self.ithaca.orcid_source else None,
-            external=external)
+            external=external, directory=False)
         if any(d.get("orcid_match") for d in w) and any(d.get("orcid_match") for d in c):
             # One ORCID, a person on each roster (two fallback lists disagreeing; Scholars
             # would have settled it). It cannot say which, so this row is ranked without.

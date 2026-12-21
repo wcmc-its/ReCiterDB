@@ -249,7 +249,10 @@ def match_authorship(author, pmid, idx, io_scorer, top_k=5, pub_year=None, withh
         c["final_score"] = round(v[1], 2) if v else None   # production final (>=30 == suggested)
         c["io_source"] = "retrieved" if v else "not_retrieved"
     # Somebody production already suggests is never held back (name score, AAR_NAME_SCORE).
-    for c in [c for c in held if (c["final_score"] or 0) >= _SUGGESTED]:
+    suggested = [c for c in held if (c["final_score"] or 0) >= _SUGGESTED]
+    if suggested:       # the roster has somebody after all (identity_index._directory_list)
+        cands = [c for c in cands if not c.get("directory_only")]
+    for c in suggested:
         held.remove(c)
         del c["held_reason"]
         cands.append(c)
