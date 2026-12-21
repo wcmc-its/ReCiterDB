@@ -161,7 +161,8 @@ import aar_db                                                    # noqa: E402
 import aar_universe_scopus as scop                               # noqa: E402
 from backfill_venue_fit import _write_ledger, _is_ithaca, _cwid_eq, _trunc   # noqa: E402
 from identity_index import (IdentityIndex, CampusRoster, CAMPUS_ITHACA,       # noqa: E402
-                            _rank_key, byline_orcid_enabled, byline_orcid_wcm_enabled)
+                            _rank_key, byline_orcid_enabled, byline_orcid_wcm_enabled,
+                            single_flag)
 
 # Everything --apply may write.
 WRITE_COLS = ["byline_orcid"]
@@ -358,7 +359,7 @@ def rerank_row(row, orcid, idx, venue_lookup, run_ts):
             "top_venue_fit": top.get("venue_fit"),
             "top_orcid_match": scop.top_orcid_match(top),
             "top_cohort_size": cohort,
-            "single_candidate": int(cohort == 1) if cohort else None,
+            "single_candidate": single_flag(dict(top, cohort_size=cohort)),
             "n_candidates": len(out),
             "candidate_cwids_json": json.dumps(out),
             "last_refreshed": run_ts,

@@ -62,7 +62,7 @@ import adversarial_attribution_review as det   # Step-0 scoring engine (S3 + pin
 # IdentityIndex + name helpers + person-type table extracted to identity_index.py so the
 # Scopus lane can reuse them without this module's S3/model deps. Re-exported here for
 # any importer that still reaches for aar_matcher.IdentityIndex / _norm.
-from identity_index import (IdentityIndex, CampusRoster, _norm, _first_initial,  # noqa: F401
+from identity_index import (Ranked, held_of, IdentityIndex, CampusRoster, _norm, _first_initial,  # noqa: F401
                             name_tokens, PERSON_TYPES, CAMPUS_WCM, CAMPUS_ITHACA)
 
 IDENTITY_ONLY_SUFFIX = "-identityOnlyScoringInput.json"
@@ -241,24 +241,31 @@ def match_authorship(author, pmid, idx, io_scorer, top_k=5, pub_year=None, withh
         author.get("last"), author.get("fore"), author.get("initials"),
         author.get("affiliations"), top_k=top_k, pub_year=pub_year,
         **({"byline_orcid": orcid} if orcid else {}))
-    for c in cands:
+    held = held_of(cands)
+    for c in cands + held:
         scored = io_scorer and c.get("campus", CAMPUS_WCM) == CAMPUS_WCM
         v = io_scorer.scores(c["cwid"]).get(int(pmid)) if scored else None
         c["io_score"] = round(v[0], 2) if v else None
         c["final_score"] = round(v[1], 2) if v else None   # production final (>=30 == suggested)
         c["io_source"] = "retrieved" if v else "not_retrieved"
+    # Somebody production already suggests is never held back (name score, AAR_NAME_SCORE).
+    for c in [c for c in held if (c["final_score"] or 0) >= _SUGGESTED]:
+        held.remove(c)
+        del c["held_reason"]
+        cands.append(c)
     # `orcid_match` leads, as in identity_index._rank_key (owner decision 2026-11-17: the
     # ORCID outranks the name tier). Only a row whose ORCID found somebody carries it, so
     # every other list sorts exactly as before.
     cands.sort(key=lambda d: (
         bool(d.get("orcid_match")),
         d["given_match"] == "full",
+        d.get("name_score", 0),
         d["io_score"] if d["io_score"] is not None else -1.0,
         d["confidence"]), reverse=True)
     if withhold:
         cands = withhold_msk_initial(cands, author.get("affiliations"),
                                      getattr(getattr(idx, "wcm", idx), "grad_faculty", None))
-    return cands
+    return Ranked(cands[:top_k], held) if held else cands[:top_k]
 
 
 # ---- CLI / self-test -------------------------------------------------------

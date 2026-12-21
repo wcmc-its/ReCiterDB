@@ -250,7 +250,7 @@ def _position(cands, cwid):
 def explain(person, au, pub_year, roster, lane, campuses, everyone, five):
     """Why `person` is, or is not, among the candidates. Every rule named here was
     observed on the roster or through the matcher's own answer; see the module docstring."""
-    from identity_index import CAMPUS_ITHACA, CAMPUS_WCM, _norm
+    from identity_index import CAMPUS_ITHACA, CAMPUS_WCM, _norm, held_of
     pos = _position(everyone, person)
     if pos:
         kept = _position(five, person)
@@ -262,6 +262,11 @@ def explain(person, au, pub_year, roster, lane, campuses, everyone, five):
                     if everyone[pos - 1].get("withheld") else
                     {"rule": "top_5_cut", "detail":
                      "matched, but outside the five the producer keeps"}]}
+    held = next((c for c in held_of(everyone) if _same(c["cwid"], person)), None)
+    if held:
+        return {"cwid": person, "candidate": False, "rules": [{
+            "rule": "name_score", "detail": "matched, and held back by the name score "
+            f"({held['held_reason']}, {held['name_score']}; name_score.assess)"}]}
     last, fore = au.get("last"), au.get("fore")
     rules, found = [], False
     for campus, idx in ((CAMPUS_WCM, roster.wcm), (CAMPUS_ITHACA, roster.ithaca)):

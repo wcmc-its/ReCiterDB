@@ -33,13 +33,18 @@ as Scholars-confirmed. See `byline_orcid_person_enabled`.
 
 Env: DB_USERNAME/DB_PASSWORD/DB_HOST/DB_NAME (reciterdb, read-only); AAR_VENUE_FIT;
 AAR_BYLINE_ORCID; AAR_BYLINE_ORCID_WCM; AAR_BYLINE_ORCID_PERSON;
-AAR_BYLINE_ORCID_PERSON_ROSTER.
+AAR_BYLINE_ORCID_PERSON_ROSTER; AAR_NAME_SCORE.
+
+And to the NAME SCORE (v3.27): an initial-only candidate whose name does not fit the
+byline's spelled-out first name is held back instead of proposed. See the name-score
+block above `prior_names`, and name_score.py. Off unless AAR_NAME_SCORE=on.
 """
-import difflib, logging, os, re, unicodedata
+import difflib, json, logging, os, re, unicodedata
 from collections import Counter
 
 from sqlalchemy import create_engine, text
 
+import name_score
 from cornell_hr_feed import canonical_dept, college_names, dept_names
 
 # person-type flags in reporting precedence order (mirrors the pubs skill CASE,
@@ -821,7 +826,8 @@ EXTERNAL_COHORT_PREFIXES = ("ucsf_", "ucdavis_", "ucsd_", "fredhutch_", "usc_", 
                             "uci_", "fh_", "_")
 
 
-def person_roster_records(rows, identity_cwids, ithaca_people=frozenset(), stats=None):
+def person_roster_records(rows, identity_cwids, ithaca_people=frozenset(), stats=None,
+                          keep_ithaca=False):
     """Roster records for `person` rows that are not in `identity`
     (AAR_BYLINE_ORCID_PERSON_ROSTER). `person` mirrors DynamoDB Identity, so these are
     people ReCiter knows whom the directory build does not carry: 3,155 on 2026-12-11
@@ -836,6 +842,7 @@ def person_roster_records(rows, identity_cwids, ithaca_people=frozenset(), stats
     (in_identity), an external cohort (external), no lastName (no_surname), and Cornell
     Ithaca people (ithaca: the `cornell-ithaca` person type, or primaryInstitution
     'Cornell University'), who belong in `identity` through the Cornell feed.
+    `keep_ithaca` (`_load_name_score`) keeps those last ones, on their own campus.
 
     `rows` are mappings with personIdentifier, firstName, middleName, lastName, title,
     primaryOrganizationalUnit, primaryInstitution. Ids compare lower-cased."""
@@ -845,12 +852,16 @@ def person_roster_records(rows, identity_cwids, ithaca_people=frozenset(), stats
         low = cwid.lower()
         if not low or low in identity_cwids:
             counts["in_identity"] += 1
-        elif low.startswith(EXTERNAL_COHORT_PREFIXES):
+            continue
+        if low.startswith(EXTERNAL_COHORT_PREFIXES):
             counts["external"] += 1
-        elif not (r["lastName"] or "").strip():
+            continue
+        if not (r["lastName"] or "").strip():
             counts["no_surname"] += 1
-        elif (low in ithaca_people or (r["primaryInstitution"] or "").strip().lower()
-              == "cornell university"):
+            continue
+        ithaca = (low in ithaca_people or (r["primaryInstitution"] or "").strip().lower()
+                  == "cornell university")
+        if ithaca and not keep_ithaca:
             counts["ithaca"] += 1
         else:
             counts["added"] += 1
@@ -867,7 +878,8 @@ def person_roster_records(rows, identity_cwids, ithaca_people=frozenset(), stats
                 # ponytail: one label, not person_person_type's. It is display only;
                 # map the types if curators need them on the card.
                 "person_type": "Not in the directory", "historical": False,
-                "end_year": None, "campus": CAMPUS_WCM, "orcid_only": True,
+                "end_year": None, "campus": CAMPUS_ITHACA if ithaca else CAMPUS_WCM,
+                "orcid_only": True,
             })
     if stats is not None:
         stats.update(counts)
@@ -1109,6 +1121,108 @@ def accepted_byline_names(rows):
     return out
 
 
+# ---- name score (AAR_NAME_SCORE) ---------------------------------------------
+# The `initial` tier asks only that the first letter agrees, so "Mark M Awad" proposes Motaz
+# Awad. With AAR_NAME_SCORE on, an `initial` candidate on a byline that spells out a first
+# name must also reach name_score.CUT on ReCiter's own name score, under any name we hold for
+# them; the rest are HELD: off the list, on `Ranked.held`, stored in held_candidates_json so
+# Publication Manager's "Find more people" can show them.
+#
+# What it leaves alone: `full` and ORCID matches, bylines that print initials only, and the
+# counts taken before anybody is held (cohort_size, and so single_candidate and confidence):
+# recounting would turn a homonym row into a "unique" one and open bulk accept to it.
+# Stored on the row. The matcher sees them all: the PubMed lane gives back whoever
+# production already suggests, wherever the name score ranks them.
+HELD_MAX = 5
+
+
+class Ranked(list):
+    """A ranked candidate list that also carries the people the name score held back.
+
+    A list, so the many callers that take cands[0] or json.dumps(cands) are untouched and get
+    the filtered answer by default. A slice or comprehension of one is a plain list."""
+
+    def __init__(self, items=(), held=()):
+        super().__init__(items)
+        self.held = list(held)
+
+
+def held_of(cands):
+    """The people held back from `cands`, best first; [] for a plain list."""
+    return getattr(cands, "held", [])
+
+
+def held_json(cands, compact):
+    """authorship_review.held_candidates_json: `cands`' held people through the lane's own
+    `compact`, each with why it was held and its score. None when nobody was held."""
+    held = held_of(cands)[:HELD_MAX]
+    return json.dumps([dict(c, held_reason=h["held_reason"], name_score=h["name_score"])
+                       for c, h in zip(compact(held), held)]) if held else None
+
+
+def single_flag(top):
+    """authorship_review.single_candidate for the pick `top`, None without a cohort. Someone a
+    prior name put on the list (`name_added`) is never "the one candidate": that flag opens
+    bulk accept, and no curator has compared this name with that person on this row."""
+    cohort = top.get("cohort_size") if top else None
+    return int(cohort == 1 and not top.get("name_added")) if cohort else None
+
+
+# A paper sits in both tables once ReCiter has picked up a curator's accept, so a review row
+# whose paper the person already holds in person_article is left out here and counted there.
+_REVIEWED_BYLINES_SQL = (
+    "SELECT LOWER(COALESCE(ar.resolution_cwid, ar.top_cwid)) AS cwid, ar.wcm_author, "
+    "ar.pmid, ar.doi, ar.author_key FROM authorship_review ar "
+    "WHERE ar.status IN ('accepted', 'assigned') "
+    "AND COALESCE(ar.resolution_cwid, ar.top_cwid) IS NOT NULL AND NOT EXISTS ("
+    "SELECT 1 FROM person_article pa WHERE pa.personIdentifier = "
+    "COALESCE(ar.resolution_cwid, ar.top_cwid) COLLATE utf8mb4_unicode_ci "
+    "AND pa.userAssertion = 'ACCEPTED' AND (pa.pmid = ar.pmid "
+    "OR pa.doi = ar.doi COLLATE utf8mb4_unicode_ci))")
+
+
+def prior_names(accepted, reviewed, surnames):
+    """{cwid: [{first, middle, last, n}]}: the names a person's accepted papers carry, from
+    `accepted` (person_article: cwid, fore, last, n) and `reviewed` (authorship_review
+    decisions, any source: cwid, wcm_author, pmid, doi, author_key; one paper counts once).
+
+    `n` is the number of papers under that first name and surname whatever the middle, and a
+    name needs ACCEPTED_BYLINE_MIN of them. `surnames` is {cwid: {surname_norm}}: a stored
+    byline is one string, so the longest tail that is one of the person's surnames is the
+    surname ("Ana De La Cruz"), else its last word. Cwids compare lower-cased. First names of
+    one letter are no evidence and are dropped."""
+    papers, variants = Counter(), {}
+
+    def add(cwid, fore, last, n):
+        toks = (fore or "").split()
+        if not toks or len(_norm(toks[0])) < 2 or not _norm(last):
+            return
+        key = (cwid, _norm(toks[0]), _norm(last))
+        papers[key] += n
+        variants.setdefault(key, {})[" ".join(toks[1:])] = (toks[0], last)
+
+    for r in accepted:
+        add(str(r["cwid"]).lower(), r["fore"], r["last"], r["n"])
+    seen = set()
+    for r in reviewed:
+        cwid = str(r["cwid"]).lower()
+        paper = (cwid, (r["doi"] or "").lower() or r["pmid"] or r["author_key"])
+        toks = (r["wcm_author"] or "").split()
+        if len(toks) < 2 or paper in seen:
+            continue
+        seen.add(paper)
+        cut = next((k for k in range(1, len(toks))
+                    if _norm("".join(toks[k:])) in surnames.get(cwid, ())), len(toks) - 1)
+        add(cwid, " ".join(toks[:cut]), " ".join(toks[cut:]), 1)
+    out = {}
+    for key, n in papers.items():
+        if n >= ACCEPTED_BYLINE_MIN:
+            out.setdefault(key[0], []).extend(
+                {"first": first, "middle": middle, "last": last, "n": n}
+                for middle, (first, last) in variants[key].items())
+    return out
+
+
 # ---- identity index --------------------------------------------------------
 _TIER = {"full": 2, "initial": 1, "unknown": 0}   # given_match strength, for the cwid dedupe
 
@@ -1119,9 +1233,10 @@ def _rank_key(d):
 
     `orcid_match` leads (see the byline-ORCID block above). A candidate without the key
     reads as False, so on every list no ORCID touched the first element is the same for
-    everybody and the order is the one the other three give, as before."""
-    return (bool(d.get("orcid_match")), d["given_match"] == "full", d["affil_dept_match"],
-            d["confidence"])
+    everybody and the order is the one the other three give, as before. `name_score`
+    likewise: only a list built with AAR_NAME_SCORE on carries it."""
+    return (bool(d.get("orcid_match")), d["given_match"] == "full", d.get("name_score", 0),
+            d["affil_dept_match"], d["confidence"])
 
 
 class IdentityIndex:
@@ -1139,7 +1254,8 @@ class IdentityIndex:
     every row `_record` builds today (see `_campus_person_types`)."""
 
     def __init__(self, records, campus=CAMPUS_WCM, alternate_names=None, dept_venue_fit=None,
-                 orcid_cwid=None):
+                 orcid_cwid=None, names=None):
+        """`names` = `prior_names()`: turns the name score on. None = off."""
         self.campus = campus
         # Set by `load()` on the WCM roster; None = MSK initial-only rule off.
         self.grad_faculty = None
@@ -1171,12 +1287,21 @@ class IdentityIndex:
         # what `CampusRoster` keeps from THIS index on a Cornell-only byline.
         self.cornell_linked = set()
         alternate_names = alternate_names or {}
+        # AAR_NAME_SCORE: every name we hold per lower-cased cwid, and the prior names by
+        # (surname, first name). `known` is None with the switch off, and nothing reads it.
+        self.known, self.prior = (None if names is None else {}), {}
         for r in records:
             if (r.get("campus") or CAMPUS_WCM) != campus:
                 self.n_other_campus += 1
                 continue
             if r.get("cornell_linked"):
                 self.cornell_linked.add(r["cwid"])
+            if self.known is not None:
+                self._learn_names(r, alternate_names.get(r["cwid"]),
+                                  names.get(str(r["cwid"]).lower(), ()))
+            if r.get("prior_only"):
+                # In neither directory (`_load_name_score`): reachable by a prior name only.
+                continue
             for orcid, source in orcids_of.get(str(r["cwid"]).lower(), ()):
                 self.orcid_rec[orcid] = r
                 if source:
@@ -1189,6 +1314,36 @@ class IdentityIndex:
             for alt in self._alt_records(r, alternate_names.get(r["cwid"])):
                 self.n_alt_names += 1
                 self.by_surname.setdefault(alt["surname_norm"], []).append(alt)
+
+    def _learn_names(self, rec, alts, prior):
+        """Index one person's names for the name score: directory, publishing, alternate and
+        prior. All first names count whatever surname they were recorded under."""
+        known = [{"first": rec["given"], "middle": rec["middle"], "source": "directory"},
+                 dict(rec.get("pref") or {"first": "", "middle": ""}, source="primary")]
+        known += [{"first": a.get("firstName") or "", "middle": a.get("middleName") or "",
+                   "source": a.get("source", "alternate"), "n": a.get("n")} for a in alts or ()]
+        prior = [dict(p, source="accepted") for p in prior]
+        self.known[str(rec["cwid"]).lower()] = [n for n in known + prior if n["first"]]
+        for p in prior:
+            people = self.prior.setdefault((_norm(p["last"]), _norm(p["first"])), {})
+            people[str(rec["cwid"]).lower()] = dict(
+                rec, given=p["first"], middle=p["middle"], surname=p["last"],
+                alt_source="accepted", alt_n=p["n"])
+
+    def _prior_hits(self, surname_norm, fore, external):
+        """{lower-cased cwid: record labelled with the prior name} for people whose accepted
+        papers carry this byline's first name and surname, and whose score reaches the cut."""
+        people = self.prior.get((surname_norm, _norm(fore.split()[0])), {})
+        out = {}
+        for cwid, rec in people.items():
+            _score, name, held = name_score.assess(self.known[cwid], fore, external)
+            if name and not held:
+                # Labelled with the prior spelling, whichever name carried the score.
+                name = name_score.assess([n for n in self.known[cwid] if n["source"] == "accepted"
+                                          and _norm(n["first"]) == _norm(rec["given"])],
+                                         fore, external)[1] or name
+                out[cwid] = dict(rec, given=name["first"], middle=name["middle"])
+        return out
 
     @staticmethod
     def _alt_records(rec, alts):
@@ -1340,15 +1495,16 @@ class IdentityIndex:
             netid_year = cls._load_netid_years(c, campus)
             college = cls._load_cornell_colleges(c, campus)
             grad_faculty = cls._load_grad_faculty(c, campus)
+            names, prior_only = cls._load_name_score(c, rows, identity_cwids, ithaca_people)
         records = [cls._record(r, campus_types.get(r["cwid"], ()), r["cwid"] in linked)
                    for r in rows]
         for rec in records:
             if rec["campus"] == CAMPUS_ITHACA:
                 rec["netid_year"] = netid_year.get(str(rec["cwid"]).lower())
                 rec["college_names"] = college_names(college.get(str(rec["cwid"]).lower()))
-        idx = cls(records + person_only,
+        idx = cls(records + person_only + prior_only,
                   campus=campus, alternate_names=alternate_names,
-                  dept_venue_fit=dept_venue_fit, orcid_cwid=orcid_cwid)
+                  dept_venue_fit=dept_venue_fit, orcid_cwid=orcid_cwid, names=names)
         idx.grad_faculty = grad_faculty
         return idx
 
@@ -1375,6 +1531,39 @@ class IdentityIndex:
         except Exception as e:                                       # noqa: BLE001
             log.warning("person roster unavailable (%r); matching on identity alone", e)
             return []
+
+    @staticmethod
+    def _load_name_score(conn, rows, identity_cwids, ithaca_people):
+        """(`prior_names()`, records for the people in them whom no roster row covers), or
+        (None, []) with AAR_NAME_SCORE off, reading nothing.
+
+        Those people are ones a curator assigned by hand. They come from `person`, marked
+        `prior_only`: a candidate only for a byline carrying their prior name. No try/except,
+        for `_campus_person_types`' reason: without the names the score would hold back
+        people it should suggest, so the run is skipped instead."""
+        if not name_score.enabled():
+            return None, []
+        surnames = {}
+        for r in rows:
+            surnames.setdefault(str(r["cwid"]).strip().lower(), set()).update(
+                _norm(x) for x in (r["surname"], r["prefLastName"]) if x)
+        people = conn.execute(text(
+            "SELECT personIdentifier, firstName, middleName, lastName, title, "
+            "primaryOrganizationalUnit, primaryInstitution FROM person")).mappings().all()
+        for r in people:
+            surnames.setdefault(str(r["personIdentifier"]).strip().lower(), set()).add(
+                _norm(r["lastName"]))
+        names = prior_names(
+            conn.execute(text(_ACCEPTED_BYLINES_SQL), {"min": 1}).mappings(),
+            conn.execute(text(_REVIEWED_BYLINES_SQL)).mappings(), surnames)
+        missing = [r for r in people
+                   if str(r["personIdentifier"]).strip().lower() in names]
+        extra = [dict(r, prior_only=True, orcid_only=False) for r in person_roster_records(
+            missing, identity_cwids, ithaca_people, keep_ithaca=True)]
+        logging.getLogger(__name__).info(
+            "name score: prior names for %d people, %d of them on no roster",
+            len(names), len(extra))
+        return names, extra
 
     @staticmethod
     def _load_grad_faculty(conn, campus):
@@ -1611,6 +1800,8 @@ class IdentityIndex:
             "pref_full": " ".join(x for x in (
                 (r.get(k) or "").strip()
                 for k in ("prefFirstName", "prefMiddleName", "prefLastName")) if x),
+            # The same name in the parts the name score reads.
+            "pref": {"first": r.get("prefFirstName") or "", "middle": r.get("prefMiddleName") or ""},
             # A Cornell record's department goes through the shared fold, so Cornell
             # Tech's generic HR units read as "Cornell Tech" here even before
             # buildIdentity has rewritten `identity` (cornell_hr_feed.canonical_dept).
@@ -1633,7 +1824,8 @@ class IdentityIndex:
         }
 
     def candidates(self, last, fore=None, initials=None, affiliations=None, top_k=5,
-                   pub_year=None, venue_subfield=None, byline_orcid=None, _swapped=False):
+                   pub_year=None, venue_subfield=None, byline_orcid=None, external=False,
+                   _swapped=False):
         """Ranked candidate CWIDs for one authorship (no identity-only score yet).
 
         `byline_orcid` is the bare ORCID the source attaches to this byline author
@@ -1663,6 +1855,10 @@ class IdentityIndex:
         last slot to an evidence-EQUAL rival, exactly as any lower-confidence candidate
         does. That is ranking; what issue #159 forbids is suppression regardless of
         evidence, which a penalty at the FRONT of the key does and this does not.)
+
+        `external` = the Scopus and OpenAlex lanes, where the name score accepts two things
+        it does not on PubMed (`name_score.assess`). Read only with AAR_NAME_SCORE on; the
+        list is then a `Ranked`, with the people held back on `.held`, best score first.
 
         Returns (candidates, cohort_size). cohort_size is the full homonym count
         (surname + initial) the curator faces, even if the list is capped at top_k."""
@@ -1701,7 +1897,9 @@ class IdentityIndex:
                     if c["orcid_match"] and c["given_match"] != "full":
                         c["orcid_added"] = True
                 return out[:top_k], len(out)
-        if not pool and orcid_rec is None:
+        scored = self.known is not None and name_score.spelled_out(fore)
+        prior = self._prior_hits(surname_norm, fore, external) if scored else {}
+        if not pool and orcid_rec is None and not prior:
             # PubMed sometimes files a byline with LastName and ForeName inverted --
             # pmid 42523178 has LastName='Anna J' ForeName='Podolanczuk' Initials='P' on
             # authors 2-12 -- so the surname pool is empty and the roster's own faculty
@@ -1713,7 +1911,7 @@ class IdentityIndex:
             # real surname ("Scott") never gets here. Widen if a measured case needs it.
             if fore and not _swapped:
                 out, _ = self.candidates(fore, last, None, affiliations, top_k, pub_year,
-                                         venue_subfield, _swapped=True)
+                                         venue_subfield, external=external, _swapped=True)
                 out = [c for c in out if c["given_match"] == "full"]
                 for c in out:
                     c["cohort_size"] = len(out)
@@ -1870,6 +2068,16 @@ class IdentityIndex:
         if orcid_rec is not None and orcid_rec["cwid"] not in best:
             cohort.append((orcid_rec,) + self._orcid_given_match(
                 orcid_rec, author_given, author_first, author_init))
+        # A prior name labels an `initial` match with the evidence for it, and adds a person
+        # the tiers above did not reach, by the ORCID's rule: counted in cohort_size, in
+        # nobody's rarity. Neither becomes `full`: that tier is in the bulk-accept lane.
+        if prior:
+            cohort = [(prior.get(str(rec["cwid"]).lower(), rec), tier, "accepted")
+                      if tier == "initial" and str(rec["cwid"]).lower() in prior
+                      else (rec, tier, via) for rec, tier, via in cohort]
+            reached = {str(rec["cwid"]).lower() for rec, _t, _v in cohort}
+            cohort += [(rec, "initial", "accepted") for cwid, rec in prior.items()
+                       if cwid not in reached]
         cohort_size = len(cohort)
         fit_table = self.dept_venue_fit if venue_subfield else None
         out = []
@@ -1906,7 +2114,16 @@ class IdentityIndex:
                 # Only where it fired, by the rule of the keys below: every other entry,
                 # and every WCM one, keeps its exact bytes.
                 out[-1]["affil_college_match"] = True
-            if rec.get("orcid_only"):
+            if scored and given_match != "unknown":
+                score, _name, held = name_score.assess(
+                    self.known[str(rec["cwid"]).lower()], fore, external)
+                if score is not None:
+                    out[-1]["name_score"] = score
+                    if held and given_match == "initial":
+                        out[-1]["held_reason"] = held
+                if k >= name_cohort and via == "accepted":
+                    out[-1]["name_added"] = True
+            if rec.get("orcid_only") or rec.get("prior_only"):
                 # A `person` row outside `identity`: PM says so next to the name.
                 out[-1]["not_in_directory"] = True
             if self.campus != CAMPUS_WCM:
@@ -1935,7 +2152,14 @@ class IdentityIndex:
                     # accept to 'scholars'.
                     out[-1]["orcid_source"] = self.orcid_source[byline_orcid]
         out.sort(key=_rank_key, reverse=True)
-        return out[:top_k], cohort_size
+        if not scored:
+            return out[:top_k], cohort_size
+        held = [c for c in out if c.get("held_reason") and not c.get("orcid_match")]
+        for c in out:
+            if c.get("orcid_match"):
+                c.pop("held_reason", None)
+        return Ranked([c for c in out if not c.get("held_reason")][:top_k],
+                      held), cohort_size
 
     @staticmethod
     def _orcid_given_match(rec, author_given, author_first, author_init):
@@ -2223,18 +2447,20 @@ class CampusRoster:
                                                           alternate_names=alternate_names))
 
     def candidates(self, last, fore=None, initials=None, affiliations=None, top_k=5,
-                   pub_year=None, campuses=None, venue_subfield=None, byline_orcid=None):
+                   pub_year=None, campuses=None, venue_subfield=None, byline_orcid=None,
+                   external=False):
         campuses = campuses or byline_campuses(affiliations)
         args = (last, fore, initials, affiliations, top_k, pub_year)
         if CAMPUS_ITHACA not in campuses:
             # A WCM index holds a map only under AAR_BYLINE_ORCID_WCM; without one the
             # ORCID is not passed and this is the call it always was.
-            return self.wcm.candidates(*args, byline_orcid=(byline_orcid if self.wcm.orcid_rec
-                                                            else None))
+            return self.wcm.candidates(*args, external=external, byline_orcid=(
+                byline_orcid if self.wcm.orcid_rec else None))
         self.n_ithaca_bylines += 1
-        return self._with_ithaca(args, CAMPUS_WCM in campuses, venue_subfield, byline_orcid)
+        return self._with_ithaca(args, CAMPUS_WCM in campuses, venue_subfield, byline_orcid,
+                                 external)
 
-    def _with_ithaca(self, args, both, venue_subfield, byline_orcid):
+    def _with_ithaca(self, args, both, venue_subfield, byline_orcid, external):
         """`candidates()` for a byline that names Ithaca. Each roster consulted is
         handed the ORCID if it holds a map that applies to a merged list: the WCM index
         whenever it holds one, the Ithaca index when its map is a labelled one
@@ -2243,26 +2469,37 @@ class CampusRoster:
         last, fore, initials, affiliations, top_k, pub_year = args
         w_orcid = byline_orcid if self.wcm.orcid_rec else None
         if both:
-            w, w_n = self.wcm.candidates(*args, byline_orcid=w_orcid)
+            w, w_n = self.wcm.candidates(*args, byline_orcid=w_orcid, external=external)
+            w_held = held_of(w)
         else:
             linked = self.wcm.cornell_linked
             # top_k=None: the whole ranked WCM cohort (candidates() only slices by it).
             # Kept: the linked, and the person the ORCID is on file for, who is no homonym.
-            w = [d for d in (self.wcm.candidates(last, fore, initials, affiliations,
-                                                 None, pub_year, byline_orcid=w_orcid)[0]
-                             if linked or w_orcid else [])
-                 if d["cwid"] in linked or d.get("orcid_match")]
-            w_n = len(w)
+            w = (self.wcm.candidates(last, fore, initials, affiliations, None, pub_year,
+                                     byline_orcid=w_orcid, external=external)[0]
+                 if linked or w_orcid else [])
+            w_held = [d for d in held_of(w) if d["cwid"] in linked]
+            w = [d for d in w if d["cwid"] in linked or d.get("orcid_match")]
+            w_n = len(w) + len(w_held)
         if not w:
             # No WCM candidate to merge: the Ithaca answer as it stands, and the one
             # answer the venue term may reach (see the venue-fit block above).
-            return self.ithaca.candidates(*args, venue_subfield, byline_orcid)
+            c, c_n = self.ithaca.candidates(*args, venue_subfield, byline_orcid,
+                                            external=external)
+            if not w_held:
+                return c, c_n
+            # Nobody WCM to propose, but some held back: the Ithaca list, with one cohort.
+            held = sorted(w_held + held_of(c), key=_rank_key, reverse=True)
+            for d in list(c) + held:
+                d["cohort_size"] = w_n + c_n
+            return Ranked(c, held), w_n + c_n
         c, c_n = self.ithaca.candidates(
-            *args, byline_orcid=byline_orcid if self.ithaca.orcid_source else None)
+            *args, byline_orcid=byline_orcid if self.ithaca.orcid_source else None,
+            external=external)
         if any(d.get("orcid_match") for d in w) and any(d.get("orcid_match") for d in c):
             # One ORCID, a person on each roster (two fallback lists disagreeing; Scholars
             # would have settled it). It cannot say which, so this row is ranked without.
-            return self._with_ithaca(args, both, venue_subfield, None)
+            return self._with_ithaca(args, both, venue_subfield, None, external)
         # both: WCM first, so an exact tie keeps the pre-campus pick. Cornell-only byline:
         # Cornell first, so its tie is Cornell's.
         head = w + c if both else c + w
@@ -2272,9 +2509,10 @@ class CampusRoster:
             for d in head:
                 d.setdefault("orcid_match", False)
         merged = sorted(head, key=_rank_key, reverse=True)[:top_k]
-        for d in merged:
+        held = sorted(w_held + held_of(c), key=_rank_key, reverse=True)
+        for d in merged + held:
             d["cohort_size"] = w_n + c_n
-        return merged, w_n + c_n
+        return (Ranked(merged, held) if held else merged), w_n + c_n
 
 
 def orcid_rows_without_map(idx, stored):
@@ -3745,10 +3983,11 @@ def _selftest():
          [(c["cwid"], c["confidence"]) for c in tied_optics]
          == [("rw_c", 0.45), ("rh_c", 0.25)]),
         ("venue (3): nobody is ever dropped, and _rank_key does not read the fit: it is "
-         "the three fields it always read, behind the ORCID match (False here)",
+         "the three fields it always read, behind the ORCID match (False here) and the "
+         "name score (0: the switch is off)",
          all(len(x) == 2 for x in (tier, aff_tier, tied_law, tied_optics))
          and _rank_key(dict(tier[0], venue_fit=99.0)) == _rank_key(tier[0])
-         == (False, True, False, 0.50)),
+         == (False, True, 0, False, 0.50)),
     ]
 
     # (4) WCM. The scope decision is structural: a WCM index holds no table whatever it

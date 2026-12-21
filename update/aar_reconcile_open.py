@@ -350,6 +350,7 @@ def _load_class_b_modules():
     (see T2 / #186's design note: CLASS A needs only the DB engine, gate.attributions,
     and _batch_gold_standard). Idempotent; sets the module globals declared above."""
     global idxmod, uni, scop, matcher, sweep, rcp, IdentityIndex, REFRESH_COLS
+    global held_json, single_flag
     if rcp is not None:
         return
     import identity_index as _idxmod
@@ -358,7 +359,7 @@ def _load_class_b_modules():
     import aar_matcher as _matcher
     import aar_sweep_stale as _sweep          # reuse NULL_COLUMNS / _SELECT_COLS / _snapshot
     import aar_report_changed_picks as _rcp   # reuse the verified replay -- see REUSE above
-    from identity_index import IdentityIndex as _IdentityIndex
+    from identity_index import IdentityIndex as _IdentityIndex, held_json, single_flag
 
     for _mod in (_idxmod, _uni, _scop, _matcher, _sweep, _rcp):
         assert os.path.dirname(os.path.abspath(_mod.__file__)) == HERE, (
@@ -422,12 +423,12 @@ def _load_class_b_modules():
         "top_fg_score", "top_io_score", "top_years_after_wcm", "top_venue_fit",
         "top_orcid_match", "classification"]
     REFRESH_COLS = list(sweep.NULL_COLUMNS) + _TOP_CANDIDATE_COLS + [
-        "top_cohort_size", "single_candidate", "last_refreshed"]
+        "held_candidates_json", "top_cohort_size", "single_candidate", "last_refreshed"]
     _EXTRA = [c for c in REFRESH_COLS if c not in sweep.NULL_COLUMNS]
     assert set(sweep.NULL_COLUMNS) <= set(REFRESH_COLS) and _EXTRA == _TOP_CANDIDATE_COLS + [
-        "top_cohort_size", "single_candidate", "last_refreshed"], (
+        "held_candidates_json", "top_cohort_size", "single_candidate", "last_refreshed"], (
         f"REFRESH_COLS is not aar_sweep_stale.NULL_COLUMNS plus the top-candidate "
-        f"columns plus exactly the three row-level producer columns: {REFRESH_COLS}")
+        f"columns plus exactly the four row-level producer columns: {REFRESH_COLS}")
     # A column that describes the top candidate MUST be refreshed by a writer that moves
     # top_cwid. This is the guard the original omission slipped past.
     assert set(_TOP_CANDIDATE_COLS) <= set(REFRESH_COLS), (
@@ -614,7 +615,7 @@ def _install_capture():
 
     def _row_result_capture(r, new_top, source, cands=None):
         rec = orig_row_result(r, new_top, source, cands)
-        FULL_CANDS_BY_ID[r["id"]] = list(cands or [])
+        FULL_CANDS_BY_ID[r["id"]] = cands or []
         return rec
     rcp._row_result = _row_result_capture
 
@@ -686,6 +687,7 @@ def _write_payload(rec, run_ts):
         "top_affil_match": int(bool(top["affil_dept_match"])),
         "top_confidence": top["confidence"],
         "candidate_cwids_json": json.dumps(compact(cands)),
+        "held_candidates_json": held_json(cands, compact),
         "n_candidates": len(cands),
         "top_fg_score": fg,
         "top_io_score": top.get("io_score"),
@@ -696,7 +698,7 @@ def _write_payload(rec, run_ts):
         # verbatim from aar_orchestrator._db_rows
         "classification": "absent" if fg is None else "buried",
         "top_cohort_size": cohort,
-        "single_candidate": int(cohort == 1) if cohort else None,
+        "single_candidate": single_flag(top),
         "last_refreshed": run_ts,
     }
     # Exactly the columns this run writes, in their order: REFRESH_COLS has lost any
@@ -1290,13 +1292,14 @@ def _selftest():
           _cwid_eq("ABC123", "abc123") is True and _cwid_eq(None, "x") is False)
 
     check("REFRESH_COLS is aar_sweep_stale.NULL_COLUMNS (imported, not redefined) plus "
-          "the three row-level producer columns #180 leaves alone (#205)",
+          "the four row-level producer columns #180 leaves alone (#205, v3.27)",
           REFRESH_COLS == ["top_cwid", "top_name", "top_person_type", "top_dept",
                            "top_given_match", "top_affil_match", "top_confidence",
                            "candidate_cwids_json", "n_candidates",
                            "top_fg_score", "top_io_score", "top_years_after_wcm",
                            "top_venue_fit", "top_orcid_match", "classification",
-                           "top_cohort_size", "single_candidate", "last_refreshed"])
+                           "held_candidates_json", "top_cohort_size", "single_candidate",
+                           "last_refreshed"])
     check("...and #180's own nine are still exactly its nine, untouched by that",
           sweep.NULL_COLUMNS == ["top_cwid", "top_name", "top_person_type", "top_dept",
                                  "top_given_match", "top_affil_match", "top_confidence",
@@ -1427,12 +1430,12 @@ def _selftest():
     full_cols = list(REFRESH_COLS)
     try:
         with contextlib.redirect_stdout(io.StringIO()) as _out:
-            present = _drop_absent_optional_cols(_Eng(["top_venue_fit", "top_orcid_match"]))
+            present = _drop_absent_optional_cols(_Eng(["top_venue_fit", "top_orcid_match", "held_candidates_json"]))
         check("with the v3.14 and v3.15 columns present nothing is dropped and nothing is "
               "printed, whether or not the byline identifiers are there",
               present == [] and REFRESH_COLS == full_cols and _out.getvalue() == "")
         with contextlib.redirect_stdout(io.StringIO()) as _out:
-            absent = _drop_absent_optional_cols(_Eng(["top_orcid_match", "byline_orcid"]))
+            absent = _drop_absent_optional_cols(_Eng(["top_orcid_match", "byline_orcid", "held_candidates_json"]))
         pre = _write_payload({"id": 1003, "source": "scopus", "new_cwid": "abc123"}, RUN_TS)
         check("before the migration top_venue_fit leaves the SELECT list, the UPDATE and "
               "the payload together, and the run says so",
@@ -1449,11 +1452,11 @@ def _selftest():
             absent = _drop_absent_optional_cols(_Eng([]))
         check("before v3.15 as well top_orcid_match leaves with it, and what is left is "
               "the pre-v3.14 statement",
-              absent == ["top_venue_fit", "top_orcid_match"]
-              and "no top_venue_fit, top_orcid_match column yet" in _out.getvalue()
+              absent == ["top_venue_fit", "top_orcid_match", "held_candidates_json"]
+              and "no top_venue_fit, top_orcid_match, held_candidates_json column yet" in _out.getvalue()
               and _class_b_update_sql() == "UPDATE authorship_review SET "
               + ", ".join(f"{c}=:{c}" for c in full_cols
-                          if c not in ("top_venue_fit", "top_orcid_match"))
+                          if c not in ("top_venue_fit", "top_orcid_match", "held_candidates_json"))
               + " WHERE id=:id AND status='open' AND accept_conflict IS NULL")
     finally:
         REFRESH_COLS[:] = full_cols
@@ -1500,7 +1503,7 @@ def _selftest():
           and set(REFRESH_COLS) - set(rcp._DRIFT_COLS) - {"top_cwid"}
           == {"top_fg_score", "top_io_score", "top_years_after_wcm", "top_venue_fit",
               "top_orcid_match", "classification", "top_cohort_size", "single_candidate",
-              "last_refreshed"})
+              "held_candidates_json", "last_refreshed"})
     # top_fg_score/top_io_score must stay payload-only for the same reason #182 gave:
     # they wobble run to run, so as triggers they would make every row drift forever.
     # They are written when something ELSE drifts, never the reason a row is rewritten.

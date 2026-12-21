@@ -119,6 +119,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)  # must be the LAST insert(0, ...) before these imports.
 import aar_db
 import identity_index as idxmod
+from identity_index import held_of
 import aar_universe as uni
 import aar_universe_scopus as scop
 import aar_matcher as matcher
@@ -480,7 +481,7 @@ def _replay_pubmed(rows, idx, io_scorer, limit=None, io_rescore=True):
         cands, _cohort = idx.candidates(au.get("last"), au.get("fore"), au.get("initials"),
                                         au.get("affiliations"), top_k=5,
                                         pub_year=art.get("pub_year"), **_orcid_kw(r))
-        pool.update(c["cwid"] for c in cands)
+        pool.update(c["cwid"] for c in cands + held_of(cands))
         prepped.append((r, au, art.get("pub_year")))
 
     if not io_rescore:
@@ -658,7 +659,7 @@ def _replay_scopus(rows, idx, limit=None):
     for r in rows:
         fore, last = _split_byline(r["wcm_author"])
         affils = [a for a in (r["author_affiliation"] or "").split(" | ") if a]
-        cands, _cohort = idx.candidates(last, fore, None, affils, top_k=5,
+        cands, _cohort = idx.candidates(last, fore, None, affils, top_k=5, external=True,
                                         pub_year=_scopus_pub_year(r),
                                         **_venue_kw(venue_lookup, r), **_orcid_kw(r))
         top = cands[0] if cands else None

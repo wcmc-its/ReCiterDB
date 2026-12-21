@@ -134,7 +134,7 @@ import aar_db
 import identity_index as idxmod
 import aar_universe as uni
 import aar_universe_scopus as scop
-from identity_index import IdentityIndex
+from identity_index import IdentityIndex, held_json, held_of
 
 # Every module this script trusts for matching must resolve to THIS directory, not the
 # stale ~/Dropbox/Projects/ReCiter Research/scripts/ copy.
@@ -233,6 +233,7 @@ def _orcid_guard(rows, idx, lane):
 
 def _classify_pubmed(rows, idx, limit=None):
     """-> (stale, matched, unresolvable). `stale` entries are {row, before}."""
+    import aar_orchestrator as orch
     import aar_matcher as matcher      # here: it loads the scoring engine, which nothing else needs
     io = None
     rows = rows[:limit] if limit else rows
@@ -259,8 +260,9 @@ def _classify_pubmed(rows, idx, limit=None):
                                         pub_year=art.get("pub_year"),
                                         **({"byline_orcid": r["byline_orcid"]}
                                            if r.get("byline_orcid") else {}))
-        if cands and matcher.msk_only(au.get("affiliations")):
-            # The one rule that empties a list AFTER scoring (withhold_msk_initial).
+        if (matcher.msk_only(au.get("affiliations")) if cands else held_of(cands)):
+            # The two rules that need the scores: withhold_msk_initial, which empties a list,
+            # and the name score's, which gives back whoever production suggests.
             io = io or matcher.IdentityOnlyScorer()
             cands = matcher.match_authorship(
                 dict(au, byline_orcid=r.get("byline_orcid")), r["pmid"], idx, io, top_k=5,
@@ -268,7 +270,7 @@ def _classify_pubmed(rows, idx, limit=None):
         if cands:
             matched.append(r)
         else:
-            stale.append({"row": r, "before": _snapshot(r)})
+            stale.append({"row": r, "before": _snapshot(r), "held": held_json(cands, orch._compact)})
     return stale, matched, unresolvable
 
 
@@ -287,7 +289,7 @@ def _classify_scopus(rows, idx, limit=None):
         # The row's stored byline ORCID (v3.15) goes with the name: on some rows the
         # ORCID is the only reason there is a candidate, and without it this sweep would
         # read them as naming nobody and null the pick.
-        cands, _cohort = idx.candidates(last, fore, None, affils, top_k=5,
+        cands, _cohort = idx.candidates(last, fore, None, affils, top_k=5, external=True,
                                         **({"byline_orcid": r["byline_orcid"]}
                                            if r.get("byline_orcid") else {}))
         if cands:
@@ -333,7 +335,8 @@ def _classify_scopus(rows, idx, limit=None):
                 if cands:
                     matched.append(r)
                 else:
-                    stale.append({"row": r, "before": _snapshot(r)})
+                    stale.append({"row": r, "before": _snapshot(r),
+                                  "held": held_json(cands, scop._compact)})
         except Exception as e:                          # noqa: BLE001
             print(f"      [{i}/{len(candidate_stale)}] ERROR {query} (id={r['id']}): {e}",
                   flush=True)
@@ -370,7 +373,7 @@ def _apply_updates(engine, stale_entries):
     if not stale_entries:
         return 0
     n = 0
-    ids = [{"id": e["row"]["id"]} for e in stale_entries]
+    ids = [{"id": e["row"]["id"], "held": e.get("held")} for e in stale_entries]
     with engine.begin() as c:
         stmt = text(_null_sql(aar_db.missing_optional_cols(c)))
         for i in range(0, len(ids), 500):
@@ -386,6 +389,8 @@ def _null_sql(absent=()):
     statement this sweep has always run."""
     sets = ", ".join(f"{c}=NULL" for c in NULL_COLUMNS
                      + [c for c in ALSO_NULL if c not in absent])
+    if "held_candidates_json" not in absent:      # v3.27: who the name score held back
+        sets += ", held_candidates_json=:held"
     return f"UPDATE authorship_review SET {sets} WHERE id=:id AND status='open'"
 
 
@@ -398,6 +403,7 @@ def _write_ledger(path, entries, run_ts, applied):
                 "pmid": r["pmid"], "external_id": r["external_id"], "doi": r["doi"],
                 "author_position": r["author_position"], "wcm_author": r["wcm_author"],
                 "before": e["before"], "after": {c: None for c in NULL_COLUMNS},
+                "held": e.get("held"),
                 "swept_at": run_ts, "applied": applied,
             }) + "\n")
 
@@ -503,10 +509,10 @@ def _selftest():
           "its top pick: neither is left on a row that names nobody",
           _null_sql() == "UPDATE authorship_review SET "
           + ", ".join(f"{c}=NULL" for c in NULL_COLUMNS)
-          + ", top_venue_fit=NULL, top_orcid_match=NULL WHERE id=:id AND status='open'")
+          + ", top_venue_fit=NULL, top_orcid_match=NULL, held_candidates_json=:held WHERE id=:id AND status='open'")
     check("...before v3.15 only the fit goes, and before both migrations the UPDATE is "
           "the one it always was",
-          _null_sql(["top_orcid_match", "byline_orcid"]) == "UPDATE authorship_review SET "
+          _null_sql(["top_orcid_match", "byline_orcid", "held_candidates_json"]) == "UPDATE authorship_review SET "
           + ", ".join(f"{c}=NULL" for c in NULL_COLUMNS)
           + ", top_venue_fit=NULL WHERE id=:id AND status='open'"
           and _null_sql(aar_db._OPTIONAL_COLS) == "UPDATE authorship_review SET "
