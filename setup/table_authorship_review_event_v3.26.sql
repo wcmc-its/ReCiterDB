@@ -10,6 +10,11 @@
 --   review_id   authorship_review.id
 --   old_/new_status, old_/new_person   before and after (person = resolution_cwid; a
 --               reject or dismiss assigns nobody, so its new_person is NULL)
+--   proposed_person   the person the row named (top_cwid) just before the change: for a
+--               reject, who was rejected. The row itself can name somebody else later.
+--               NULL = the row named nobody. On a PubMed row with several candidates,
+--               "None of these" rejects all of them; this is only the first
+--               (admin_feedback_log has one row for each)
 --   reviewer    who made THIS change; NULL = an automatic writer
 --   note        the row's full note, only when this change wrote it; NULL = the change
 --               left the note alone (the row may still carry an older one)
@@ -40,8 +45,8 @@
 --
 -- NEVER BLOCK A CURATOR: an error here fails the UPDATE that fired it. Hence no foreign
 --   key, status as VARCHAR (a new ENUM value in the parent must not fail), and no column
---   narrower than its source. Widening reviewer, note or resolution_cwid in
---   authorship_review means widening it here first (update/test_authorship_review_event_ddl.py).
+--   narrower than its source. Widening reviewer, note, resolution_cwid or
+--   top_cwid in authorship_review means widening it here first (update/test_authorship_review_event_ddl.py).
 --
 -- TRIGGERS: v2.9's afl_close_open_authorship (AFTER INSERT ON admin_feedback_log) updates
 --   authorship_review, which fires this one: one event per row it closes. ar_born_closed is
@@ -71,6 +76,7 @@ CREATE TABLE IF NOT EXISTS `authorship_review_event` (
   `new_status`  VARCHAR(32)  NULL,
   `old_person`  VARCHAR(64)  NULL,       -- resolution_cwid
   `new_person`  VARCHAR(64)  NULL,
+  `proposed_person` VARCHAR(64) NULL,    -- top_cwid before the change
   `reviewer`    VARCHAR(64)  NULL,       -- NULL = automatic
   `note`        TEXT         NULL,       -- only if this change wrote it
   `at`          DATETIME(3)  NOT NULL,   -- UTC
@@ -95,10 +101,11 @@ BEGIN
                     AND NEW.reviewer <=> OLD.reviewer
                     AND SUBSTRING_INDEX(NEW.note, ' | ', -1) LIKE 'auto%';
     INSERT INTO authorship_review_event
-      (review_id, old_status, new_status, old_person, new_person, reviewer, note, `at`)
+      (review_id, old_status, new_status, old_person, new_person,
+       proposed_person, reviewer, note, `at`)
     VALUES
       (NEW.id, OLD.status, NEW.status, OLD.resolution_cwid, NEW.resolution_cwid,
-       IF(automatic, NULL, NEW.reviewer), IF(wrote_note, NEW.note, NULL), UTC_TIMESTAMP(3));
+       OLD.top_cwid, IF(automatic, NULL, NEW.reviewer), IF(wrote_note, NEW.note, NULL), UTC_TIMESTAMP(3));
   END IF;
 END$$
 

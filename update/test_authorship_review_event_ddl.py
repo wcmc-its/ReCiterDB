@@ -33,7 +33,8 @@ parent, _ = columns(strip(read("setup", "table_authorship_review.sql")), "author
 fails = []
 
 width = lambda d: int(re.search(r"VARCHAR\((\d+)\)", d).group(1))
-for col, src in [("old_person", "resolution_cwid"), ("new_person", "resolution_cwid"), ("reviewer", "reviewer")]:
+for col, src in [("old_person", "resolution_cwid"), ("new_person", "resolution_cwid"),
+                 ("proposed_person", "top_cwid"), ("reviewer", "reviewer")]:
     if width(event[col]) < width(parent[src]):
         fails.append(f"{col} is narrower than authorship_review.{src}")
 for col in ("old_status", "new_status"):   # an ENUM would refuse a status added to the parent later
