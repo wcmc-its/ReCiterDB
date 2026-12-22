@@ -1125,7 +1125,8 @@ def accepted_byline_names(rows):
 # The `initial` tier asks only that the first letter agrees, so "Mark M Awad" proposes Motaz
 # Awad. With AAR_NAME_SCORE on, an `initial` candidate on a byline that spells out a first
 # name must also reach name_score.CUT on ReCiter's own name score, under any name we hold for
-# them; the rest are HELD: off the list, on `Ranked.held`, stored in held_candidates_json so
+# them, or share its first name or a nickname of it (name_score.STILL_SUGGESTED, ranked
+# last); the rest are HELD: off the list, on `Ranked.held`, stored in held_candidates_json so
 # Publication Manager's "Find more people" can show them.
 #
 # What it leaves alone: `full` and ORCID matches, bylines that print initials only, and the
@@ -2120,7 +2121,10 @@ class IdentityIndex:
                 if score is not None:
                     out[-1]["name_score"] = score
                     if held and given_match == "initial":
-                        out[-1]["held_reason"] = held
+                        if held in name_score.STILL_SUGGESTED:
+                            out[-1]["name_score"] = min(score, name_score.CUT)
+                        else:
+                            out[-1]["held_reason"] = held
                 if k >= name_cohort and via == "accepted":
                     out[-1]["name_added"] = True
             if rec.get("orcid_only") or rec.get("prior_only"):
