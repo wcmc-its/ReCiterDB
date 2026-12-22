@@ -222,6 +222,7 @@ check(run_all.NON_BLOCKING_SCRIPTS == {"retrieveNIH"}, "only retrieveNIH is non-
 
 def run_all_main(failing):
     ran = []
+    run_all.SOFT_FAILURES.clear()   # module-level, so it outlives one main()
 
     def fake_run_script(name, cmd, timeout_seconds=None):
         ran.append(name)
@@ -274,6 +275,16 @@ check(code == 0, f"retrieveNIH failure does not fail the job (no restart of the 
 check(not any("All scripts completed successfully" in m for m in _lh.messages)
       and any("non-blocking step(s) failed: retrieveNIH" in m for m in _lh.messages),
       "a run with a failed retrieveNIH is not logged as a full success")
+
+_lh = _ListHandler()
+run_all.logger.addHandler(_lh)
+run_all.FAILED_STEPS[:] = ["researchSecurity"]  # what run_script records when a lane times out
+code, ran = run_all_main(set())
+run_all.FAILED_STEPS.clear()
+run_all.logger.removeHandler(_lh)
+check(code == 0 and any("non-blocking step(s) failed: researchSecurity" in m for m in _lh.messages)
+      and not any("All scripts completed successfully" in m for m in _lh.messages),
+      "a run with a failed isolated lane is not logged as a full success either")
 
 _lh = _ListHandler()
 run_all.logger.addHandler(_lh)

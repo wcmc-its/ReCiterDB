@@ -43,6 +43,7 @@ watchlist_match and watchlist_funding_flag from the stored strings every night.
 """
 import re
 import unicodedata
+from re import _constants as _op, _parser
 
 HOUSE = 'house-1286-nominations'
 USUAL = 'usual-suspects'
@@ -58,9 +59,38 @@ NOT_OF = r'(?![\s,]+(of|for)\b)'  # "Hebei University" must not swallow "Hebei U
 #  string, as the original script does. Every other list tests them against one
 #  ';'-separated clause at a time: all three must hold in the same clause.
 ENTITIES = []
+_WORDS = []  # one per entity: _required_words(regex)
+
+
+def _required_words(rx):
+    """Lower-case texts of which every match of rx holds at least one, or None when that
+    cannot be told. match_affiliation skips a regex when the string holds none of them:
+    with ~400 regexes over ~400,000 articles, running them all outlasts the nightly timeout."""
+    # ponytail: reads the stdlib's private regex parser (3.11+); test_required_words pins it.
+    def walk(items):
+        found, run = [], ''
+        for op, av in list(items) + [(None, None)]:
+            if op is _op.LITERAL:
+                run += chr(av).lower()
+                continue
+            if len(run) > 2:
+                found.append({run})
+            run, words = '', None
+            if op is _op.SUBPATTERN:
+                words = walk(av[3])
+            elif op is _op.BRANCH:
+                each = [walk(b) for b in av[1]]
+                words = set().union(*each) if all(each) else None
+            elif op in (_op.MAX_REPEAT, _op.MIN_REPEAT) and av[0] > 0:
+                words = walk(av[2])
+            if words:
+                found.append(words)
+        return max(found, key=lambda w: min(map(len, w)), default=None)
+    return walk(_parser.parse(rx, re.I))
 
 
 def _add(list_code, cat, n, name, rx, req=None, excl=None):
+    _WORDS.append(_required_words(rx))
     ENTITIES.append((list_code, cat, n, name, re.compile(rx, re.I),
                      re.compile(req, re.I) if req else None,
                      re.compile(excl, re.I) if excl else None))
@@ -867,8 +897,11 @@ def match_affiliation(aff):
     most once. Case-insensitive, accent- and apostrophe-normalized."""
     a = norm(aff)
     clauses = _clauses(a)
+    low = a.lower().replace('\u0131', 'i')  # re.I matches a dotless i to i; lower() keeps it
     out, seen = [], set()
-    for list_code, cat, n, name, rx, req, excl in ENTITIES:
+    for (list_code, cat, n, name, rx, req, excl), words in zip(ENTITIES, _WORDS):
+        if words and not any(w in low for w in words):
+            continue
         if (list_code, name) in seen:
             continue
         if _hit(list_code, a, clauses, rx, req, excl):

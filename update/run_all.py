@@ -993,7 +993,9 @@ def main():
         run_research_security()               # OFF unless RESEARCH_SECURITY_MODE=dry-run|apply (v3.13)
 
     # --- R1 (PM #1105): name the non-blocking steps that failed, last, so the log shows them ---
-    for name in soft_failures:
+    # Isolated lanes too (FAILED_STEPS); a blocking failure is reported on its own below.
+    failed = list(dict.fromkeys(soft_failures + FAILED_STEPS)) if overall_success else soft_failures
+    for name in failed:
         logger.error(f"❌ NON-BLOCKING STEP FAILED: {name} — its data is stale (see the step log above)")
     # --- end R1 ---
 
@@ -1005,8 +1007,8 @@ def main():
         sys.exit(1)
 
     # --- R1 (PM #1105): don't call a run with a failed non-blocking step a full success ---
-    if soft_failures:
-        logger.warning(f"Pipeline completed, but non-blocking step(s) failed: {', '.join(soft_failures)}")
+    if failed:
+        logger.warning(f"Pipeline completed, but non-blocking step(s) failed: {', '.join(failed)}")
         sys.exit(0)
     # --- end R1 ---
     logger.info("All scripts completed successfully 🎉")
