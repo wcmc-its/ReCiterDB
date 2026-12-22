@@ -72,14 +72,22 @@ check("the cut is taken after the filter: a sixth person is not lost to five hel
       ids(IdentityIndex([person(f"c{i}", "Mona", "") for i in range(9)] + [person("good", "Mina", "")],
                         names={"good": [{"first": "Marta", "middle": "", "last": "Zorn", "n": 2}]}).candidates("Zorn", "Marta", "M")[0]), ["good"])
 
-# lanes differ on a missing middle name and on nicknames
+# same first name, another middle or none on file, or a nickname: suggested, ranked last
 no_mid = IdentityIndex([person("ddd1", "Maxim", ""), person("ddd2", "Lawrence", "")], names={})
-for what, fore, cwid, reason in (("no middle on file", "Maxim R", "ddd1", "middle_unknown"),
-                                 ("nickname", "Larry", "ddd2", "nickname")):
-    pub, ext = (no_mid.candidates("Zorn", fore, fore[0], external=e)[0] for e in (False, True))
-    check(f"{what}: external lanes suggest", cwid in ids(ext), True)
-    if why(pub):
-        check(f"{what}: PubMed holds", why(pub).get(cwid), reason)
+for what, fore, cwid in (("no middle on file", "Maxim R", "ddd1"), ("nickname", "Larry", "ddd2"),
+                         ("nickname and a middle not on file", "Larry R", "ddd2")):
+    for e in (False, True):
+        check(f"{what}: suggested (external={e})",
+              ids(no_mid.candidates("Zorn", fore, fore[0], external=e)[0]), [cwid])
+two = IdentityIndex([person("ddd3", "Marta", "Rolf"), person("ddd4", "Marta", "Ruth")], names={})
+got, _n = two.candidates("Zorn", "Marta Ruth", "MR")
+check("another middle: suggested, below the one that agrees, nobody held",
+      (ids(got), why(got)), (["ddd4", "ddd3"], {}))
+mid = IdentityIndex([person("ddd5", "Mona", "")],
+                    names={"ddd5": [{"first": "Marta", "middle": "Rae", "last": "Zorn", "n": 2}]})
+got, _n = mid.candidates("Zorn", "Marta Lee", "ML")
+check("another middle never ADDS a person by an earlier paper's name",
+      any(c.get("name_added") for c in got), False)
 
 # names from earlier papers
 accepted = [{"cwid": "eee1", "fore": "Minnie", "last": "Zorn", "n": 1},

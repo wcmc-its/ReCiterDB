@@ -24,6 +24,11 @@ CUT = 1.5
 _NO_MIDDLE = 1.55
 # ReCiter's score for the right first name on a byline that prints no middle.
 _FIRST_ONLY = 2.303
+# Under the cut, but the first name is theirs: somebody the matcher already found stays
+# suggested, below everybody at or over it. Often wrong, and shown on purpose: a curator
+# would rather dismiss a namesake than miss the person. `assess` still gives the reason, so
+# nobody is ADDED on such a name.
+STILL_SUGGESTED = frozenset(("middle_differs", "middle_unknown", "nickname"))
 
 # Publication Manager carries a copy (src/lib/nicknames.ts) and its test compares
 # NICKNAMES_SHA256, so the two change together. A name may sit in more than one group.
@@ -350,6 +355,11 @@ def assess(names, fore, external):
             got = _score(alias, n["middle"], fore)
             if got and got[1] >= CUT and _words_agree(alias, n["middle"], fore):
                 return (got[1], n, None) if external else (score, n, "nickname")
+    # A nickname whose middle does not agree, or is not on file: "James M" for Jim.
+    by_nick = next((n for n in names if _NICK.get(_letters(n["first"]).lower(), set())
+                    & {_letters(fore.split()[0]).lower()}), None)
+    if by_nick:
+        return score, by_nick, "nickname"
     if kind in ("full-exact", "full-prefix", "full-suffix", "inferredInitials-prefix",
                 "inferredInitials-exact"):
         return score, name, "prefix"
@@ -401,6 +411,7 @@ def _selftest():
          rule([("Mark", ""), ("Mark", "Lee")], "Mark R", True), "middle_differs"),
         ("nickname, PubMed", rule([("Lawrence", "")], "Larry"), "nickname"),
         ("nickname, external", rule([("Lawrence", "")], "Larry", True), "suggest"),
+        ("nickname, middle not on file", rule([("Lawrence", "")], "Larry R", True), "nickname"),
         ("first name inside a longer one", rule([("Ann", "")], "Annabel", True), "prefix"),
         ("best of several names", rule([("Mona", ""), ("Mark", "")], "Mark"), "suggest"),
         ("no name to score", rule([("", "")], "Mark"), None),
