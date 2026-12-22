@@ -22,6 +22,23 @@ def hits(aff, list_code=wp.HOUSE):
     return {entity for code, _, _, entity in wp.match_affiliation(aff) if code == list_code}
 
 
+# ---- required words: a shortcut that must never change an answer --------------------
+def test_required_words():
+    assert wp._required_words(r"\bQian (Xuesen|Sanqiang)\b") == {"xuesen", "sanqiang"}
+    assert wp._required_words(r"\bPLA\b|Liberation Army") == {"pla", "liberation army"}
+    assert wp._required_words(r"(Naval )?\w+|Army") is None      # a branch without fixed text
+    assert len(wp._WORDS) == len(wp.ENTITIES) and all(wp._WORDS)  # every listed regex has some
+
+
+def test_required_words_keep_every_match(monkeypatch):
+    strings = [f"Department of X, {e[3]}, Beijing, China" for e in wp.ENTITIES]
+    strings += [s.upper() for s in strings] + [s.replace("i", "\u0131") for s in strings]
+    fast = [wp.match_affiliation(s) for s in strings]
+    monkeypatch.setattr(wp, "_WORDS", [None] * len(wp.ENTITIES))  # run every regex
+    assert fast == [wp.match_affiliation(s) for s in strings]
+    assert sum(any(m[0] == wp.DESIGNATED for m in f) for f in fast) > 100
+
+
 # ---- house-1286-nominations: shape ----------------------------------------------
 def test_house_list_shape():
     house = [e for e in wp.ENTITIES if e[0] == wp.HOUSE]
