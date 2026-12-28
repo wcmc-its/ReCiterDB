@@ -360,6 +360,14 @@ def assess(names, fore, external):
                     & {_letters(fore.split()[0]).lower()}), None)
     if by_nick:
         return score, by_nick, "nickname"
+    # HR often files a middle name with the first: "Or Shay" for givenName "Or Eliezer".
+    byline_first = _letters(fore.split()[0]).lower()
+    for n in names:
+        word = _letters((n["first"].split() or [""])[0]).lower()
+        if len(word) > 1 and word == byline_first:
+            return score, n, "middle_differs"
+        if byline_first in _NICK.get(word, ()):
+            return score, n, "nickname"
     if kind in ("full-exact", "full-prefix", "full-suffix", "inferredInitials-prefix",
                 "inferredInitials-exact"):
         return score, name, "prefix"
@@ -411,6 +419,10 @@ def _selftest():
          rule([("Mark", ""), ("Mark", "Lee")], "Mark R", True), "middle_differs"),
         ("nickname, PubMed", rule([("Lawrence", "")], "Larry"), "nickname"),
         ("nickname, external", rule([("Lawrence", "")], "Larry", True), "suggest"),
+        ("middle filed with the first name", rule([("Or Eliezer", "")], "Or"), "middle_differs"),
+        ("same, another middle", rule([("Marie Anne", "")], "Marie B."), "middle_differs"),
+        ("nickname with a middle filed with it", rule([("Andy Yu-Wei", "")], "Andrew"), "nickname"),
+        ("a longer first word is another name", rule([("Orly Eliezer", "")], "Or"), "prefix"),
         ("nickname, middle not on file", rule([("Lawrence", "")], "Larry R", True), "nickname"),
         ("first name inside a longer one", rule([("Ann", "")], "Annabel", True), "prefix"),
         ("best of several names", rule([("Mona", ""), ("Mark", "")], "Mark"), "suggest"),
