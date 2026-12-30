@@ -38,6 +38,8 @@ homonym cohort is one person and where re-ranking can do nothing.
 Confidence is an explainable ordering aid, NOT a probability:
     base   = 0.50 full given-name match | 0.25 initial-only
     rarity = 0.40 / cohort_size          (1 person -> 0.40, 2 -> 0.20, ...)
+             a full 0.40 for the only full-name match when the byline spells out the
+             first name and the affiliation names that person's department
     affil  = +0.25 if the affiliation text names the candidate's dept/division
     hist   = -0.10 if the person is alumni / inactive / emeritus
     stale  = -0.01 per year the paper postdates their WCM end year, after 5 grace

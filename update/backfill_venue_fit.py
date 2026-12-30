@@ -132,7 +132,11 @@ def _unclipped(c):
     function's known error. The selftest holds the arithmetic to _confidence's."""
     base = (0.50 if c.get("given_match") == "full"
             else 0.25 if c.get("given_match") == "initial" else 0.15)
-    rarity = 0.40 / max(int(c.get("cohort_size") or 1), 1)
+    # At the ceiling with a full name and the department, rarity was 0.40 whatever the
+    # cohort: a cohort of 2 reaches only 0.95 without identity_index's `lone_full` rule.
+    lone_full = (c.get("given_match") == "full" and c.get("affil_dept_match")
+                 and float(c.get("confidence") or 0.0) >= 1.0)
+    rarity = 0.40 / (1 if lone_full else max(int(c.get("cohort_size") or 1), 1))
     affil = 0.25 if c.get("affil_dept_match") else 0.0
     hist = -0.10 if c.get("person_type") in _TERMINAL_LABELS else 0.0
     return base + rarity + affil + hist - temporal_penalty(c.get("years_after_wcm"))

@@ -2211,6 +2211,16 @@ class IdentityIndex:
             cohort += [(rec, "initial", "accepted") for cwid, rec in prior.items()
                        if cwid not in reached]
         cohort_size = len(cohort)
+        # Rarity asks how many people the byline could be. When it spells out a first name
+        # and names the department of the ONLY person matching that full name, namesakes who
+        # share just an initial are not rivals, so that person's rarity counts one (problem
+        # report 19). Replayed 2026-12-30, the pick was right on 771 of the 775 decided rows
+        # this lifts from Medium to High. Not for a one-letter byline name (29 of 45), nor where
+        # a second person has the full name (pubmed: 228 of 315 at any confidence).
+        # `cohort_size` as stored does not change. Order can change only in a two-campus
+        # merge, between the lone full names of each campus (3 of 65,160 rows replayed).
+        lone_full = (name_score.spelled_out(fore or "")
+                     and sum(t == "full" for _r, t, _v in cohort[:name_cohort]) == 1)
         fit_table = self.dept_venue_fit if venue_subfield else None
         out = []
         for k, (rec, given_match, via) in enumerate(cohort):
@@ -2237,7 +2247,9 @@ class IdentityIndex:
                 "cohort_size": cohort_size,
                 "years_after_wcm": gap,
                 "confidence": self._confidence(given_match,
-                                               name_cohort if k < name_cohort else cohort_size,
+                                               1 if (lone_full and affil_match and k < name_cohort
+                                                     and given_match == "full")
+                                               else name_cohort if k < name_cohort else cohort_size,
                                                affil_match, rec["historical"], penalty,
                                                fit_table.term(fit) if fit_table else 0.0,
                                                college),
@@ -3190,6 +3202,26 @@ def _selftest():
                              )[0][0]["affil_match_on"] == "dept"),
     ]
 
+    # --- lone full name + department: initial-only namesakes are not rivals (report 19) ---
+    def lone(byline, *extra, affil="Department of Ophthalmology, New York"):
+        people = [dict(rec("Ann", "", "Roe", cwid="abc1"), dept="Ophthalmology"),
+                  rec("Amy", "", "Roe", cwid="abc2"), rec("Alma", "", "Roe", cwid="abc3"),
+                  *extra]
+        out = IdentityIndex(people).candidates("Roe", byline, "A", [affil])[0]
+        return {c["cwid"]: (c["confidence"], c["cohort_size"]) for c in out}
+    checks += [
+        ("report 19: the only full name, department named -> rarity counts one, stored "
+         "cohort_size and the initial-only rivals unchanged",
+         lone("Ann") == {"abc1": (1.0, 3), "abc2": (0.383, 3), "abc3": (0.383, 3)}),
+        ("...not when the affiliation does not name the department",
+         lone("Ann", affil="New York")["abc1"] == (0.633, 3)),
+        ("...not when a second person has the full name",
+         lone("Ann", rec("Ann", "", "Roe", cwid="abc4"))["abc1"] == (0.85, 4)),
+        ("...not when the byline gives only an initial, even one that equals a name on file",
+         lone("A", dict(rec("A", "", "Roe", cwid="abc5"), dept="Ophthalmology"))["abc5"]
+         == (0.85, 4)),
+    ]
+
     # The anchor pair: live rows 30303 and 78915, byline "Rayaz A Malik", both resolved
     # by the curator to ram2045. Each Malik used to collect a phantom off a different
     # family and the two tied at 0.700. Fixing family 1 ALONE makes these rows worse --
@@ -4003,11 +4035,12 @@ def _selftest():
     # What origin/master returned for this call before the venue term existed, captured
     # by running that code. The other checks compare call against call; this one pins
     # the bytes, because candidate_cwids_json is stored and diffed by the replay tools.
+    # (Robert's confidence was 0.95 there; report 19's rarity rule makes it 1.0.)
     golden = (
         '[[{"cwid": "rw_c", "name": "Robert Weiss", "name_source": "directory", '
         '"name_n": null, "dept": "Physics", "division": "", "person_type": "Cornell Faculty", '
         '"title": "", "given_match": "full", "affil_dept_match": true, "affil_match_on": '
-        '"dept", "cohort_size": 2, "years_after_wcm": null, "confidence": 0.95, "campus": '
+        '"dept", "cohort_size": 2, "years_after_wcm": null, "confidence": 1.0, "campus": '
         '"cornell-ithaca"}, {"cwid": "rh_c", "name": "Rhea Weiss", "name_source": '
         '"directory", "name_n": null, "dept": "Law School", "division": "", "person_type": '
         '"Cornell Emeritus", "title": "", "given_match": "initial", "affil_dept_match": '
