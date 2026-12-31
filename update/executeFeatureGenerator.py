@@ -160,7 +160,7 @@ def get_person_identifier(mysql_cursor):
     """
     Get personIdentifiers from MySQL database based on frequency rules:
       - daily
-      - weekly (only on Sunday)
+      - weekly (only on Saturday: MySQL DAYOFWEEK 7 is Saturday)
       - monthly (only on day 7)
     """
     get_metadata_query = f"""
