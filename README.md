@@ -331,6 +331,12 @@ SELECT COUNT(*) AS total, COUNT(DISTINCT pmid) AS uniq FROM analysis_nih;
 CALL restore_from_backup_v2();
 ```
 
+**Load Cornell's NetID to ORCID list** (by hand, each time the library sends a file):
+```bash
+python3 update/loadCornellOrcidList.py LIST.csv            # dry run: what would change
+python3 update/loadCornellOrcidList.py LIST.csv --apply    # write
+```
+
 **View CronJob status:**
 ```bash
 kubectl -n reciter get cronjob reciterdb
